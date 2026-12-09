@@ -91,3 +91,38 @@
     @apply bg-background text-foreground;
   }
 }
+
+/* Typography for assistant replies rendered by pk-markdown (innerHTML, so styled globally). */
+@layer components {
+  .pl-markdown {
+    @apply text-[15px] leading-[1.7] break-words;
+
+    > :first-child { @apply mt-0; }
+    > :last-child { @apply mb-0; }
+
+    p, ul, ol, table, blockquote, pre, .pk-code-container { @apply my-3; }
+    h1, h2, h3, h4 { @apply mt-6 mb-2 font-semibold tracking-tight; }
+    h1 { @apply text-xl; }
+    h2 { @apply text-lg; }
+    h3, h4 { @apply text-base; }
+
+    ul { @apply list-disc ps-6; }
+    ol { @apply list-decimal ps-6; }
+    li { @apply my-1; }
+    li > ul, li > ol { @apply my-1; }
+
+    a { @apply text-foreground underline underline-offset-4 hover:opacity-80; }
+    strong { @apply font-semibold; }
+    hr { @apply my-6; }
+
+    blockquote { @apply text-muted-foreground border-s-2 ps-4; }
+
+    :not(pre) > code {
+      @apply bg-muted rounded px-1.5 py-0.5 font-mono text-[0.85em];
+    }
+
+    table { @apply block w-full max-w-full overflow-x-auto text-sm; border-collapse: collapse; }
+    th, td { @apply border px-3 py-1.5 text-start align-top; }
+    th { @apply bg-muted font-medium; }
+  }
+}
