@@ -43,15 +43,15 @@ The global stylesheet SHALL load the utility-first styling engine, followed by t
 - **THEN** it renders with the theme's background, foreground and border tokens applied, not as unstyled HTML
 
 #### Scenario: Existing utility classes keep working
-- **WHEN** existing markup that uses utility classes (for example the chat placeholder heading) is rendered
-- **THEN** those utility styles still apply as they did before the change
+- **WHEN** application markup that uses utility classes (for example the chat workspace layout) is rendered
+- **THEN** those utility styles apply
 
 ### Requirement: Existing project structure and behavior preserved
-The integration SHALL be additive. The application bootstrap, routes, existing components, build and test builders, and PostCSS configuration SHALL keep their current behavior. The project SHALL NOT be re-scaffolded.
+The toolkit integration SHALL be additive. The application bootstrap, build and test builders, and PostCSS configuration SHALL keep their current behavior. The project SHALL NOT be re-scaffolded. The root route SHALL render the chat feature component.
 
 #### Scenario: Default route unchanged
 - **WHEN** the application is served and the root route is opened
-- **THEN** the existing chat placeholder component renders as it did before the change
+- **THEN** the root route still lazy-loads the chat feature component, which now renders the chat workspace
 
 ### Requirement: Application builds and tests pass
 After integration, the production build and the existing unit test suite SHALL complete successfully, and the build SHALL stay within the configured bundle budgets.
