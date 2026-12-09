@@ -28,3 +28,6 @@ if (!navigator.clipboard) {
     value: { writeText: () => Promise.resolve(), readText: () => Promise.resolve('') },
   });
 }
+
+// Chat history and theme persist to localStorage; start every test from a clean browser.
+beforeEach(() => localStorage.clear());

@@ -2,9 +2,11 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { PkComposer } from '@prompt-kit/composer';
 import { Chat } from './chat';
-import { ChatStore } from './services/chat-store';
-import { ASSISTANT_CLIENT } from './services/mock-assistant';
-import { flush, ManualAssistant } from './testing/manual-assistant';
+import { ChatStore } from './state/chat-store';
+import { BROWSER_STORAGE } from './infrastructure/browser-storage';
+import { ASSISTANT_CLIENT, MockAssistant } from './infrastructure/mock-assistant';
+import { MemoryStorage } from './testing/memory-storage';
+import { flush, ManualAssistant, urlCitation } from './testing/manual-assistant';
 
 function file(name: string, size = 1000): File {
   const f = new File(['x'], name);
@@ -52,6 +54,36 @@ describe('Chat workspace', () => {
     expect(el.querySelector('app-chat-thread [data-testid="user-turn"]')?.textContent).toContain(
       'What are their key skills?',
     );
+  });
+
+  it('shows thinking, then streaming, then the Sources row', async () => {
+    store.setProfileUrl('https://example.com/jane');
+    await typeAndSend('What are their key skills?');
+    expect(el.querySelector('[data-testid="thinking"]')).toBeTruthy();
+    expect(stopButton()).toBeTruthy();
+
+    assistant.push('Strong ');
+    await flush();
+    await fixture.whenStable();
+    expect(el.querySelector('[data-testid="thinking"]')).toBeNull();
+    expect(el.querySelector('[data-testid="reply-sources"]')).toBeNull();
+
+    assistant.cite(urlCitation(store.sources()[0].id, 'https://example.com/jane'));
+    assistant.end();
+    await flush();
+    await fixture.whenStable();
+    expect(el.querySelector('[data-testid="reply-sources"]')?.textContent).toContain('example.com');
+    expect(sendButton()).toBeTruthy();
+  });
+
+  it('stop while thinking ends the reply with no text', async () => {
+    await typeAndSend('question');
+    stopButton()!.click();
+    await flush();
+    await fixture.whenStable();
+    expect(el.querySelector('[data-testid="thinking"]')).toBeNull();
+    expect(store.messages().at(-1)).toMatchObject({ status: 'stopped', content: '' });
+    expect(sendButton()).toBeTruthy();
   });
 
   it('shows stop while generating; stop keeps the partial reply and restores send', async () => {
@@ -105,5 +137,64 @@ describe('Chat workspace', () => {
     alert.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!.click();
     await fixture.whenStable();
     expect(el.querySelector('[data-testid="file-notices"]')).toBeNull();
+  });
+});
+
+describe('Chat workspace with the mock assistant and saved history', () => {
+  let storage: MemoryStorage;
+
+  async function open() {
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: ASSISTANT_CLIENT, useValue: new MockAssistant(0, 0) },
+        { provide: BROWSER_STORAGE, useValue: storage },
+      ],
+    });
+    const fixture = TestBed.createComponent(Chat);
+    await fixture.whenStable();
+    return { fixture, el: fixture.nativeElement as HTMLElement, store: TestBed.inject(ChatStore) };
+  }
+
+  async function settle(fixture: ComponentFixture<Chat>, store: ChatStore) {
+    for (let i = 0; i < 2000 && store.isGenerating(); i++) await flush(1);
+    await fixture.whenStable();
+  }
+
+  beforeEach(() => (storage = new MemoryStorage()));
+
+  it('"simulate error" fails part-way, and Retry produces a complete cited reply', async () => {
+    const { fixture, el, store } = await open();
+    store.setProfileUrl('https://example.com/jane');
+    store.send('What are their skills? simulate error');
+    await settle(fixture, store);
+
+    const error = el.querySelector('[data-testid="reply-error"]')!;
+    expect(error).toBeTruthy();
+    const partial = store.messages().at(-1)!.content;
+    expect(partial.length).toBeGreaterThan(0);
+    expect(el.querySelector('button[aria-label="Send message"]')).toBeTruthy();
+
+    [...error.querySelectorAll('button')].find((b) => b.textContent?.includes('Retry'))!.click();
+    await settle(fixture, store);
+
+    const reply = store.messages().at(-1)!;
+    expect(reply.status).toBe('done');
+    expect(reply.content.length).toBeGreaterThan(partial.length);
+    expect(el.querySelector('[data-testid="reply-error"]')).toBeNull();
+    expect(el.querySelector('[data-testid="reply-sources"]')?.textContent).toContain('example.com');
+  });
+
+  it('history survives re-opening the app with the same storage', async () => {
+    const first = await open();
+    first.store.setProfileUrl('https://example.com/jane');
+    first.store.send('Who is this person?');
+    await settle(first.fixture, first.store);
+
+    const second = await open();
+    expect(second.el.textContent).toContain('Who is this person?');
+    second.store.select(second.store.conversations()[0].id);
+    await second.fixture.whenStable();
+    expect(second.el.querySelector('[data-testid="reply-sources"]')?.textContent).toContain('example.com');
   });
 });

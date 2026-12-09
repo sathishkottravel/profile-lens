@@ -1,0 +1,147 @@
+import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
+import { NgIcon, provideIcons } from '@ng-icons/core';
+import { lucideGlobe, lucideLink, lucidePaperclip, lucideX } from '@ng-icons/lucide';
+import { Attachment as PkAttachment, PkAttachmentPreviewImports } from '@prompt-kit/attachment-preview';
+import { FILE_UPLOAD_STATE, PkFileUploadImports } from '@prompt-kit/file-upload';
+import { buttonVariants, HlmButton } from '@spartan-ng/helm/button';
+import { HlmInput } from '@spartan-ng/helm/input';
+import { ChatStore } from '../../state/chat-store';
+import { validateProfileUrl } from '../../utils/profile-url';
+
+let nextId = 0;
+
+/**
+ * The person being asked about: a profile URL (chip or input) plus attached documents.
+ * `prominent` is the welcome-screen form; `compact` sits above the composer's text box.
+ */
+@Component({
+  selector: 'app-profile-source-bar',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [PkAttachmentPreviewImports, PkFileUploadImports, HlmButton, HlmInput, NgIcon],
+  providers: [provideIcons({ lucideGlobe, lucideLink, lucidePaperclip, lucideX })],
+  host: { class: 'flex flex-col gap-2' },
+  template: `
+    @if (url(); as current) {
+      <div
+        class="bg-muted text-foreground inline-flex max-w-full items-center gap-2 self-start rounded-full py-1 ps-3 pe-1 text-sm"
+        data-testid="profile-url-chip"
+      >
+        <ng-icon name="lucideGlobe" class="text-muted-foreground shrink-0" aria-hidden="true" />
+        <span class="sr-only">Profile:</span>
+        <span class="truncate">{{ label(current) }}</span>
+        <button
+          hlmBtn
+          variant="ghost"
+          size="icon-xs"
+          type="button"
+          class="rounded-full"
+          aria-label="Remove profile URL"
+          (click)="store.clearProfileUrl()"
+        >
+          <ng-icon name="lucideX" />
+        </button>
+      </div>
+    } @else if (variant() === 'prominent' || editing()) {
+      <form class="flex flex-col gap-1.5" novalidate (submit)="save($event)">
+        <label [for]="inputId" class="sr-only">Website or profile URL</label>
+        <div class="flex gap-2">
+          <input
+            hlmInput
+            #urlInput
+            type="url"
+            inputmode="url"
+            autocomplete="url"
+            class="min-w-0 flex-1"
+            placeholder="Paste a website or profile URL"
+            [id]="inputId"
+            [value]="draft()"
+            [attr.aria-invalid]="error() ? true : null"
+            [attr.aria-describedby]="error() ? errorId : null"
+            (input)="onInput(urlInput.value)"
+            (keydown.escape)="cancel()"
+          />
+          <button hlmBtn variant="secondary" type="submit">Add</button>
+          @if (variant() === 'prominent' && canAttach) {
+            <pk-file-upload-trigger [class]="attachClass">
+              <ng-icon name="lucidePaperclip" aria-hidden="true" />
+              Attach CV
+            </pk-file-upload-trigger>
+          }
+        </div>
+        @if (error(); as message) {
+          <p [id]="errorId" class="text-destructive text-xs" role="alert">{{ message }}</p>
+        }
+      </form>
+    } @else {
+      <button
+        hlmBtn
+        variant="ghost"
+        size="sm"
+        type="button"
+        class="text-muted-foreground self-start"
+        (click)="editing.set(true)"
+      >
+        <ng-icon name="lucideLink" aria-hidden="true" />
+        Add profile URL
+      </button>
+    }
+
+    @if (documents().length) {
+      <pk-attachment-preview
+        class="flex flex-wrap gap-2"
+        [attachments]="documents()"
+        (removed)="store.removeDocument($event)"
+      />
+    }
+  `,
+})
+export class ProfileSourceBar {
+  protected readonly store = inject(ChatStore);
+  /** The Attach CV button needs an enclosing pk-file-upload (the chat shell provides one). */
+  protected readonly canAttach = inject(FILE_UPLOAD_STATE, { optional: true }) !== null;
+
+  public readonly variant = input<'prominent' | 'compact'>('compact');
+
+  protected readonly url = this.store.profileUrl;
+  /** Attached documents in the shape the preview component expects. */
+  protected readonly documents = computed(() =>
+    this.store.documents().map(
+      ({ id, name, size, mimeType }): PkAttachment => ({ id, name, size, mimeType, type: 'file' }),
+    ),
+  );
+  protected readonly draft = signal('');
+  protected readonly error = signal<string | null>(null);
+  protected readonly editing = signal(false);
+
+  protected readonly inputId = `profile-url-${nextId++}`;
+  protected readonly errorId = `${this.inputId}-error`;
+  protected readonly attachClass = buttonVariants({ variant: 'outline' });
+
+  protected label(url: string): string {
+    return url.replace(/^https?:\/\//, '').replace(/\/$/, '');
+  }
+
+  protected onInput(value: string): void {
+    this.draft.set(value);
+    if (this.error()) this.error.set(null);
+  }
+
+  protected save(event: Event): void {
+    event.preventDefault();
+    const result = validateProfileUrl(this.draft());
+    if (!result.ok) {
+      this.error.set(result.error);
+      return;
+    }
+    this.store.setProfileUrl(result.url);
+    this.draft.set('');
+    this.error.set(null);
+    this.editing.set(false);
+  }
+
+  protected cancel(): void {
+    this.draft.set('');
+    this.error.set(null);
+    this.editing.set(false);
+  }
+}

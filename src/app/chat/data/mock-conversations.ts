@@ -1,4 +1,5 @@
-import type { ChatConversation, ChatMessage, ProfileSources } from '../models/chat.models';
+import type { Conversation, Message, ProfileSource } from '../models/chat.models';
+import { citationsFor } from './mock-citations';
 import { MOCK_REPLIES } from './mock-replies';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -8,11 +9,18 @@ function exchange(
   at: Date,
   question: string,
   reply: string,
-  sources: ProfileSources,
-): ChatMessage[] {
+  sources: readonly ProfileSource[],
+): Message[] {
   return [
     { id: `${id}-q`, role: 'user', content: question, status: 'done', createdAt: at, sources },
-    { id: `${id}-a`, role: 'assistant', content: reply, status: 'done', createdAt: at },
+    {
+      id: `${id}-a`,
+      role: 'assistant',
+      content: reply,
+      status: 'done',
+      createdAt: at,
+      citations: citationsFor(sources, `${id}-a`),
+    },
   ];
 }
 
@@ -21,14 +29,14 @@ function fill(template: string, label: string): string {
 }
 
 /** Seeded sample history, dated relative to `now` so every recency group has entries. */
-export function createMockConversations(now: Date = new Date()): ChatConversation[] {
+export function createMockConversations(now: Date = new Date()): Conversation[] {
   const ago = (ms: number) => new Date(now.getTime() - ms);
 
   const seeds: Array<{
     id: string;
     title: string;
     at: Date;
-    sources: ProfileSources;
+    sources: ProfileSource[];
     label: string;
     question: string;
     topic: keyof typeof MOCK_REPLIES;
@@ -37,7 +45,7 @@ export function createMockConversations(now: Date = new Date()): ChatConversatio
       id: 'seed-1',
       title: 'Key skills of Jane Doe',
       at: ago(2 * 60 * 60 * 1000),
-      sources: { url: 'https://www.linkedin.com/in/jane-doe', documents: [] },
+      sources: [{ id: 'seed-src-1', kind: 'url', url: 'https://www.linkedin.com/in/jane-doe' }],
       label: 'linkedin.com/in/jane-doe',
       question: 'What are their key skills?',
       topic: 'skills',
@@ -46,10 +54,18 @@ export function createMockConversations(now: Date = new Date()): ChatConversatio
       id: 'seed-2',
       title: 'Career summary from CV',
       at: ago(5 * 60 * 60 * 1000),
-      sources: {
-        url: null,
-        documents: [{ id: 'seed-doc-1', name: 'alex-morgan-cv.pdf', type: 'file', size: 248_000 }],
-      },
+      sources: [
+        {
+          id: 'seed-src-5',
+          kind: 'document',
+          attachment: {
+            id: 'seed-doc-1',
+            name: 'alex-morgan-cv.pdf',
+            size: 248_000,
+            mimeType: 'application/pdf',
+          },
+        },
+      ],
       label: 'alex-morgan-cv.pdf',
       question: 'Summarize this person in a few lines',
       topic: 'summary',
@@ -58,7 +74,7 @@ export function createMockConversations(now: Date = new Date()): ChatConversatio
       id: 'seed-3',
       title: 'Work history at Acme',
       at: ago(DAY + 3 * 60 * 60 * 1000),
-      sources: { url: 'https://sam-lee.dev/', documents: [] },
+      sources: [{ id: 'seed-src-2', kind: 'url', url: 'https://sam-lee.dev/' }],
       label: 'sam-lee.dev',
       question: 'Walk me through their work experience',
       topic: 'experience',
@@ -67,7 +83,7 @@ export function createMockConversations(now: Date = new Date()): ChatConversatio
       id: 'seed-4',
       title: 'Education background',
       at: ago(4 * DAY),
-      sources: { url: 'https://github.com/priya-k', documents: [] },
+      sources: [{ id: 'seed-src-3', kind: 'url', url: 'https://github.com/priya-k' }],
       label: 'github.com/priya-k',
       question: 'What is their educational background?',
       topic: 'education',
@@ -76,7 +92,7 @@ export function createMockConversations(now: Date = new Date()): ChatConversatio
       id: 'seed-5',
       title: 'How to reach out',
       at: ago(20 * DAY),
-      sources: { url: 'https://www.linkedin.com/in/chris-wu', documents: [] },
+      sources: [{ id: 'seed-src-4', kind: 'url', url: 'https://www.linkedin.com/in/chris-wu' }],
       label: 'linkedin.com/in/chris-wu',
       question: 'How can I contact them?',
       topic: 'contact',

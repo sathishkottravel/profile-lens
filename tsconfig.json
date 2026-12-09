@@ -26,7 +26,8 @@
       "@spartan-ng/helm/skeleton": ["./libs/ui/skeleton/src/index.ts"],
       "@spartan-ng/helm/dropdown-menu": ["./libs/ui/dropdown-menu/src/index.ts"],
       "@spartan-ng/helm/attachment": ["./libs/ui/attachment/src/index.ts"],
-      "@spartan-ng/helm/alert": ["./libs/ui/alert/src/index.ts"]
+      "@spartan-ng/helm/alert": ["./libs/ui/alert/src/index.ts"],
+      "@spartan-ng/helm/hover-card": ["./libs/ui/hover-card/src/index.ts"]
     }
   },
   "angularCompilerOptions": {
