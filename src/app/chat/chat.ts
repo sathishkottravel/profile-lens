@@ -10,13 +10,13 @@ import {
   HlmSidebarService,
   provideHlmSidebarConfig,
 } from '@spartan-ng/helm/sidebar';
-import { ChatHeader } from './components/chat-header/chat-header';
-import { ChatSidebar } from './components/chat-sidebar/chat-sidebar';
-import { ChatThread } from './components/chat-thread/chat-thread';
-import { ChatWelcome } from './components/chat-welcome/chat-welcome';
-import { ProfileSourceBar } from './components/profile-source-bar/profile-source-bar';
-import { ChatStore } from './services/chat-store';
-import { ThemeService } from './services/theme';
+import { ChatHeader } from './ui/chat-header/chat-header';
+import { ChatSidebar } from './ui/chat-sidebar/chat-sidebar';
+import { ChatThread } from './ui/chat-thread/chat-thread';
+import { ChatWelcome } from './ui/chat-welcome/chat-welcome';
+import { ProfileSourceBar } from './ui/profile-source-bar/profile-source-bar';
+import { ChatStore } from './state/chat-store';
+import { ThemeStore } from './state/theme-store';
 import { DOCUMENT_ACCEPT } from './utils/document-rules';
 
 /** The Profile Lens chat workspace: sidebar, header, conversation and composer. */
@@ -52,7 +52,7 @@ export class Chat {
 
   constructor() {
     // Instantiating the service applies the saved or system theme.
-    inject(ThemeService);
+    inject(ThemeStore);
   }
 
   protected send(text: string): void {

@@ -44,7 +44,7 @@
           [attachable]="true"
           [accept]="accept"
           (submitted)="send($event)"
-          (stopped)="store.stop()"
+          (stopped)="store.cancel()"
           (filesPicked)="attach($event)"
         >
           @if (!store.isEmpty()) {

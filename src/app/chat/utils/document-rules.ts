@@ -1,4 +1,4 @@
-import type { DocumentSource } from '../models/chat.models';
+import type { Attachment, DocumentSource } from '../models/chat.models';
 
 export const MAX_DOCUMENTS = 3;
 export const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
@@ -18,9 +18,12 @@ function extensionOf(name: string): string {
   return dot === -1 ? '' : name.slice(dot + 1).toLowerCase();
 }
 
-/** Applies the type, size and count rules to newly picked files. Nothing is read or uploaded. */
+/**
+ * Applies the type, size and count rules to newly picked files. Nothing is read or uploaded.
+ * `existing` are the documents already attached to the conversation.
+ */
 export function checkDocuments(
-  existing: readonly DocumentSource[],
+  existing: readonly Attachment[],
   incoming: readonly File[],
 ): DocumentCheck {
   const accepted: DocumentSource[] = [];
@@ -34,13 +37,11 @@ export function checkDocuments(
     } else if (existing.length + accepted.length >= MAX_DOCUMENTS) {
       rejections.push(`${file.name}: you can attach up to ${MAX_DOCUMENTS} documents.`);
     } else {
+      const id = `doc-${Date.now().toString(36)}-${nextId++}`;
       accepted.push({
-        id: `doc-${Date.now().toString(36)}-${nextId++}`,
-        name: file.name,
-        type: 'file',
-        size: file.size,
-        mimeType: file.type || undefined,
-        file,
+        id: `src-${id}`,
+        kind: 'document',
+        attachment: { id, name: file.name, size: file.size, mimeType: file.type || undefined, file },
       });
     }
   }
