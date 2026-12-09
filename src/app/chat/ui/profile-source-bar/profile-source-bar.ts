@@ -1,6 +1,13 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
 import { NgIcon, provideIcons } from '@ng-icons/core';
-import { lucideGlobe, lucideLink, lucidePaperclip, lucideX } from '@ng-icons/lucide';
+import {
+  lucideCircleAlert,
+  lucideGlobe,
+  lucideLink,
+  lucideLoaderCircle,
+  lucidePaperclip,
+  lucideX,
+} from '@ng-icons/lucide';
 import { Attachment as PkAttachment, PkAttachmentPreviewImports } from '@prompt-kit/attachment-preview';
 import { FILE_UPLOAD_STATE, PkFileUploadImports } from '@prompt-kit/file-upload';
 import { buttonVariants, HlmButton } from '@spartan-ng/helm/button';
@@ -18,17 +25,58 @@ let nextId = 0;
   selector: 'app-profile-source-bar',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [PkAttachmentPreviewImports, PkFileUploadImports, HlmButton, HlmInput, NgIcon],
-  providers: [provideIcons({ lucideGlobe, lucideLink, lucidePaperclip, lucideX })],
+  providers: [
+    provideIcons({ lucideCircleAlert, lucideGlobe, lucideLink, lucideLoaderCircle, lucidePaperclip, lucideX }),
+  ],
   host: { class: 'flex flex-col gap-2' },
   template: `
     @if (url(); as current) {
       <div
         class="bg-muted text-foreground inline-flex max-w-full items-center gap-2 self-start rounded-full py-1 ps-3 pe-1 text-sm"
+        [class.ring-destructive]="ingestion() === 'failed'"
+        [class.ring-1]="ingestion() === 'failed'"
+        [attr.data-ingestion]="ingestion()"
         data-testid="profile-url-chip"
       >
-        <ng-icon name="lucideGlobe" class="text-muted-foreground shrink-0" aria-hidden="true" />
+        @switch (ingestion()) {
+          @case ('ingesting') {
+            <ng-icon name="lucideLoaderCircle" class="text-muted-foreground shrink-0 animate-spin" aria-hidden="true" />
+          }
+          @case ('failed') {
+            <ng-icon name="lucideCircleAlert" class="text-destructive shrink-0" aria-hidden="true" />
+          }
+          @default {
+            <ng-icon name="lucideGlobe" class="text-muted-foreground shrink-0" aria-hidden="true" />
+          }
+        }
         <span class="sr-only">Profile:</span>
         <span class="truncate">{{ label(current) }}</span>
+        <span aria-live="polite" class="shrink-0 text-xs" data-testid="profile-url-status">
+          @switch (ingestion()) {
+            @case ('ingesting') {
+              <span class="text-muted-foreground">Reading…</span>
+            }
+            @case ('failed') {
+              <span class="text-destructive">Couldn't read</span>
+            }
+            @case ('ready') {
+              <span class="sr-only">ready</span>
+            }
+          }
+        </span>
+        @if (ingestion() === 'failed') {
+          <button
+            hlmBtn
+            variant="ghost"
+            size="xs"
+            type="button"
+            class="rounded-full"
+            data-testid="retry-ingestion"
+            (click)="store.retryIngestion()"
+          >
+            Retry
+          </button>
+        }
         <button
           hlmBtn
           variant="ghost"
@@ -92,6 +140,12 @@ let nextId = 0;
         [attachments]="documents()"
         (removed)="store.removeDocument($event)"
       />
+      @if (store.mode === 'backend') {
+        <p class="text-muted-foreground text-xs" data-testid="documents-local-note">
+          {{ documents().length === 1 ? 'This document stays' : 'These documents stay' }} in your browser and
+          {{ documents().length === 1 ? "isn't" : "aren't" }} used by the assistant.
+        </p>
+      }
     }
   `,
 })
@@ -103,6 +157,7 @@ export class ProfileSourceBar {
   public readonly variant = input<'prominent' | 'compact'>('compact');
 
   protected readonly url = this.store.profileUrl;
+  protected readonly ingestion = this.store.profileIngestion;
   /** Attached documents in the shape the preview component expects. */
   protected readonly documents = computed(() =>
     this.store.documents().map(

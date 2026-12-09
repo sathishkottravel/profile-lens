@@ -1,5 +1,7 @@
 import { TestBed } from '@angular/core/testing';
+import { ChatApiService } from '../../infrastructure/chat-api/chat-api.service';
 import { ChatStore } from '../../state/chat-store';
+import { flush, ManualChatApi } from '../../testing/manual-chat-api';
 import { ProfileSourceBar } from './profile-source-bar';
 
 function file(name: string, size = 1000): File {
@@ -75,5 +77,65 @@ describe('ProfileSourceBar', () => {
     [...el.querySelectorAll('button')].find((b) => b.textContent?.includes('Add profile URL'))!.click();
     await fixture.whenStable();
     expect(el.querySelector('input[type="url"]')).toBeTruthy();
+  });
+
+  describe('reading the profile URL', () => {
+    let api: ManualChatApi;
+
+    beforeEach(() => {
+      api = new ManualChatApi(null, 'backend');
+      api.autoIngest = null;
+      TestBed.configureTestingModule({ providers: [{ provide: ChatApiService, useValue: api }] });
+    });
+
+    const chip = (el: HTMLElement) => el.querySelector('[data-testid="profile-url-chip"]')!;
+    const status = (el: HTMLElement) => el.querySelector('[data-testid="profile-url-status"]')!;
+
+    it('shows the URL as being read, then as ready', async () => {
+      const { fixture, el, store } = await setup('compact');
+      store.setProfileUrl('https://jane.dev/');
+      await fixture.whenStable();
+      expect(chip(el).getAttribute('data-ingestion')).toBe('ingesting');
+      expect(status(el).textContent?.trim()).toBe('Reading…');
+      expect(status(el).getAttribute('aria-live')).toBe('polite');
+
+      api.settleIngestion('ready');
+      await flush();
+      await fixture.whenStable();
+      expect(chip(el).getAttribute('data-ingestion')).toBe('ready');
+      expect(status(el).textContent?.trim()).toBe('ready');
+      expect(el.querySelector('[data-testid="retry-ingestion"]')).toBeNull();
+    });
+
+    it("shows a URL that couldn't be read, with Retry", async () => {
+      const { fixture, el, store } = await setup('compact');
+      store.setProfileUrl('https://jane.dev/');
+      api.settleIngestion('failed');
+      await flush();
+      await fixture.whenStable();
+      expect(chip(el).getAttribute('data-ingestion')).toBe('failed');
+      expect(status(el).textContent?.trim()).toBe("Couldn't read");
+
+      el.querySelector<HTMLButtonElement>('[data-testid="retry-ingestion"]')!.click();
+      await fixture.whenStable();
+      expect(chip(el).getAttribute('data-ingestion')).toBe('ingesting');
+      expect(api.ingested).toEqual(['https://jane.dev/', 'https://jane.dev/']);
+    });
+
+    it('says attached documents stay in the browser when a backend is configured', async () => {
+      const { fixture, el, store } = await setup('compact');
+      store.addDocuments([file('jane-cv.pdf')]);
+      await fixture.whenStable();
+      expect(el.querySelector('[data-testid="documents-local-note"]')?.textContent).toMatch(
+        /stays in your browser and\s+isn't used by the assistant/,
+      );
+    });
+  });
+
+  it('does not add the browser-only note in mock mode', async () => {
+    const { fixture, el, store } = await setup('compact');
+    store.addDocuments([file('jane-cv.pdf')]);
+    await fixture.whenStable();
+    expect(el.querySelector('[data-testid="documents-local-note"]')).toBeNull();
   });
 });

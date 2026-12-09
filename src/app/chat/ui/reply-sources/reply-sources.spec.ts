@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { documentCitation, urlCitation } from '../../testing/manual-assistant';
+import { documentCitation, urlCitation } from '../../testing/manual-chat-api';
 import { ReplySources } from './reply-sources';
 
 describe('ReplySources', () => {

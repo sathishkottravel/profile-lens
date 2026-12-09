@@ -6,6 +6,7 @@ import type {
   Message,
   MessageStatus,
   ProfileSource,
+  SourceIngestion,
 } from '../models/chat.models';
 import { BROWSER_STORAGE, readJson, writeJson } from './browser-storage';
 
@@ -98,9 +99,28 @@ function parseAttachment(v: unknown): Attachment | null {
   return { id: v['id'], name: v['name'], size: v['size'], mimeType: v['mimeType'] };
 }
 
+const INGESTION_STATUSES: readonly string[] = ['ingesting', 'ready', 'failed'];
+
+function parseIngestion(v: unknown): SourceIngestion | null {
+  if (!isObject(v) || !isString(v['backend']) || !INGESTION_STATUSES.includes(v['status'] as string)) return null;
+  if (!optional(v['sourceId'], isString)) return null;
+  const ingestion: SourceIngestion = { backend: v['backend'], status: v['status'] as SourceIngestion['status'] };
+  if (v['sourceId'] !== undefined) ingestion.sourceId = v['sourceId'];
+  return ingestion;
+}
+
 function parseSource(v: unknown): ProfileSource | null {
   if (!isObject(v) || !isString(v['id'])) return null;
-  if (v['kind'] === 'url') return isString(v['url']) ? { id: v['id'], kind: 'url', url: v['url'] } : null;
+  if (v['kind'] === 'url') {
+    if (!isString(v['url'])) return null;
+    const source: ProfileSource = { id: v['id'], kind: 'url', url: v['url'] };
+    if (v['ingestion'] !== undefined) {
+      const ingestion = parseIngestion(v['ingestion']);
+      if (!ingestion) return null;
+      source.ingestion = ingestion;
+    }
+    return source;
+  }
   if (v['kind'] === 'document') {
     const attachment = parseAttachment(v['attachment']);
     return attachment ? { id: v['id'], kind: 'document', attachment } : null;
@@ -159,6 +179,10 @@ function parseMessage(v: unknown): Message | null {
   if (v['error'] !== undefined) {
     if (!isString(v['error'])) return null;
     message.error = v['error'];
+  }
+  if (v['retryable'] !== undefined) {
+    if (typeof v['retryable'] !== 'boolean') return null;
+    message.retryable = v['retryable'];
   }
   // Older tabs may have saved a reply mid-stream; it can never resume.
   if (status === 'pending' || status === 'streaming') message.status = 'stopped';

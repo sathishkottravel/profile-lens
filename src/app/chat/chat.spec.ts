@@ -4,9 +4,10 @@ import { PkComposer } from '@prompt-kit/composer';
 import { Chat } from './chat';
 import { ChatStore } from './state/chat-store';
 import { BROWSER_STORAGE } from './infrastructure/browser-storage';
-import { ASSISTANT_CLIENT, MockAssistant } from './infrastructure/mock-assistant';
+import { ChatApiService } from './infrastructure/chat-api/chat-api.service';
+import { MockChatApi } from './infrastructure/chat-api/mock-chat-api';
 import { MemoryStorage } from './testing/memory-storage';
-import { flush, ManualAssistant, urlCitation } from './testing/manual-assistant';
+import { flush, ManualChatApi, urlCitation } from './testing/manual-chat-api';
 
 function file(name: string, size = 1000): File {
   const f = new File(['x'], name);
@@ -18,7 +19,7 @@ describe('Chat workspace', () => {
   let fixture: ComponentFixture<Chat>;
   let el: HTMLElement;
   let store: ChatStore;
-  let assistant: ManualAssistant;
+  let assistant: ManualChatApi;
 
   const sendButton = () => el.querySelector<HTMLButtonElement>('button[aria-label="Send message"]');
   const stopButton = () => el.querySelector<HTMLButtonElement>('button[aria-label="Stop generating"]');
@@ -33,8 +34,8 @@ describe('Chat workspace', () => {
   }
 
   beforeEach(async () => {
-    assistant = new ManualAssistant();
-    TestBed.configureTestingModule({ providers: [{ provide: ASSISTANT_CLIENT, useValue: assistant }] });
+    assistant = new ManualChatApi();
+    TestBed.configureTestingModule({ providers: [{ provide: ChatApiService, useValue: assistant }] });
     fixture = TestBed.createComponent(Chat);
     el = fixture.nativeElement as HTMLElement;
     store = TestBed.inject(ChatStore);
@@ -147,7 +148,7 @@ describe('Chat workspace with the mock assistant and saved history', () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       providers: [
-        { provide: ASSISTANT_CLIENT, useValue: new MockAssistant(0, 0) },
+        { provide: ChatApiService, useValue: new MockChatApi(0, 0, 0) },
         { provide: BROWSER_STORAGE, useValue: storage },
       ],
     });
@@ -196,5 +197,18 @@ describe('Chat workspace with the mock assistant and saved history', () => {
     second.store.select(second.store.conversations()[0].id);
     await second.fixture.whenStable();
     expect(second.el.querySelector('[data-testid="reply-sources"]')?.textContent).toContain('example.com');
+  });
+});
+
+describe('Chat disclaimer', () => {
+  it.each([
+    ['mock', 'Sample data. Answers are mocked and no files leave your browser.'],
+    ['backend', 'Answers are AI-generated and may be inaccurate. Attached files stay in your browser.'],
+  ] as const)('describes %s mode', async (mode, text) => {
+    TestBed.configureTestingModule({ providers: [{ provide: ChatApiService, useValue: new ManualChatApi(null, mode) }] });
+    const fixture = TestBed.createComponent(Chat);
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="disclaimer"]')?.textContent?.trim()).toBe(text);
   });
 });

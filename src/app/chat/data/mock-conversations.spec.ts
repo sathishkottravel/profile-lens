@@ -27,4 +27,10 @@ describe('createMockConversations', () => {
     const ids = seeds.flatMap((c) => c.sources.map((s) => s.id));
     expect(new Set(ids).size).toBe(ids.length);
   });
+
+  it('marks sample URLs as already read in mock mode', () => {
+    const urls = seeds.flatMap((c) => c.sources).filter((s) => s.kind === 'url');
+    expect(urls.length).toBeGreaterThan(0);
+    for (const s of urls) expect(s.ingestion).toEqual({ backend: 'mock', status: 'ready', sourceId: s.id });
+  });
 });

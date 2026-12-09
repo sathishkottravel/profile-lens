@@ -1,8 +1,11 @@
-import type { Conversation, Message, ProfileSource } from '../models/chat.models';
+import { Conversation, Message, MOCK_BACKEND, ProfileSource, SourceIngestion } from '../models/chat.models';
 import { citationsFor } from './mock-citations';
 import { MOCK_REPLIES } from './mock-replies';
 
 const DAY = 24 * 60 * 60 * 1000;
+
+/** Sample URLs count as already read in mock mode, so they don't show "Reading…" when opened. */
+const readByMock = (sourceId: string): SourceIngestion => ({ backend: MOCK_BACKEND, status: 'ready', sourceId });
 
 function exchange(
   id: string,
@@ -45,7 +48,7 @@ export function createMockConversations(now: Date = new Date()): Conversation[] 
       id: 'seed-1',
       title: 'Key skills of Jane Doe',
       at: ago(2 * 60 * 60 * 1000),
-      sources: [{ id: 'seed-src-1', kind: 'url', url: 'https://www.linkedin.com/in/jane-doe' }],
+      sources: [{ id: 'seed-src-1', kind: 'url', url: 'https://www.linkedin.com/in/jane-doe', ingestion: readByMock('seed-src-1') }],
       label: 'linkedin.com/in/jane-doe',
       question: 'What are their key skills?',
       topic: 'skills',
@@ -74,7 +77,7 @@ export function createMockConversations(now: Date = new Date()): Conversation[] 
       id: 'seed-3',
       title: 'Work history at Acme',
       at: ago(DAY + 3 * 60 * 60 * 1000),
-      sources: [{ id: 'seed-src-2', kind: 'url', url: 'https://sam-lee.dev/' }],
+      sources: [{ id: 'seed-src-2', kind: 'url', url: 'https://sam-lee.dev/', ingestion: readByMock('seed-src-2') }],
       label: 'sam-lee.dev',
       question: 'Walk me through their work experience',
       topic: 'experience',
@@ -83,7 +86,7 @@ export function createMockConversations(now: Date = new Date()): Conversation[] 
       id: 'seed-4',
       title: 'Education background',
       at: ago(4 * DAY),
-      sources: [{ id: 'seed-src-3', kind: 'url', url: 'https://github.com/priya-k' }],
+      sources: [{ id: 'seed-src-3', kind: 'url', url: 'https://github.com/priya-k', ingestion: readByMock('seed-src-3') }],
       label: 'github.com/priya-k',
       question: 'What is their educational background?',
       topic: 'education',
@@ -92,7 +95,7 @@ export function createMockConversations(now: Date = new Date()): Conversation[] 
       id: 'seed-5',
       title: 'How to reach out',
       at: ago(20 * DAY),
-      sources: [{ id: 'seed-src-4', kind: 'url', url: 'https://www.linkedin.com/in/chris-wu' }],
+      sources: [{ id: 'seed-src-4', kind: 'url', url: 'https://www.linkedin.com/in/chris-wu', ingestion: readByMock('seed-src-4') }],
       label: 'linkedin.com/in/chris-wu',
       question: 'How can I contact them?',
       topic: 'contact',
