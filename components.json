@@ -1,0 +1,8 @@
+{
+  "componentsPath": "libs/ui",
+  "style": "vega",
+  "importAlias": "@spartan-ng/helm",
+  "promptKit": {
+    "componentsPath": "libs/prompt-kit"
+  }
+}
