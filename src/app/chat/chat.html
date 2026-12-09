@@ -1,3 +1,67 @@
-<h1 class="text-3xl font-bold underline">
-  Hello world!
-</h1>
+<pk-file-upload [accept]="accept" (filesAdded)="attach($event)">
+  <div hlmSidebarWrapper>
+    <hlm-sidebar collapsible="offcanvas" srOnlySheetTitle="Conversations">
+      <app-chat-sidebar />
+    </hlm-sidebar>
+
+    <main hlmSidebarInset class="h-svh min-w-0 overflow-hidden">
+      <app-chat-header />
+
+      @if (store.isEmpty()) {
+        <app-chat-welcome />
+      } @else {
+        <app-chat-thread />
+      }
+
+      <div class="mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-2 px-3 pb-3 sm:px-4">
+        @if (store.notices().length) {
+          <div hlmAlert variant="destructive" class="pe-10" data-testid="file-notices">
+            <div hlmAlertDescription>
+              @for (notice of store.notices(); track notice) {
+                <p>{{ notice }}</p>
+              }
+            </div>
+            <button
+              hlmBtn
+              variant="ghost"
+              size="icon-xs"
+              type="button"
+              class="absolute end-2 top-2"
+              aria-label="Dismiss"
+              (click)="store.dismissNotices()"
+            >
+              <ng-icon name="lucideX" />
+            </button>
+          </div>
+        }
+
+        <pk-composer
+          class="bg-background rounded-3xl border"
+          placeholder="Ask about this person…"
+          label="Ask a question about the person"
+          [(value)]="draft"
+          [busy]="store.isGenerating()"
+          [attachable]="true"
+          [accept]="accept"
+          (submitted)="send($event)"
+          (stopped)="store.stop()"
+          (filesPicked)="attach($event)"
+        >
+          @if (!store.isEmpty()) {
+            <app-profile-source-bar pkComposerTop class="px-0.5 pb-1" />
+          }
+        </pk-composer>
+        <p class="text-muted-foreground text-center text-xs">
+          Sample data. Answers are mocked and no files leave your browser.
+        </p>
+      </div>
+    </main>
+  </div>
+
+  <pk-file-upload-content>
+    <div class="flex flex-col items-center gap-2 rounded-2xl border border-dashed p-10 text-sm">
+      <ng-icon name="lucideFileUp" class="text-2xl" aria-hidden="true" />
+      Drop a CV to attach it (PDF, DOC, DOCX, TXT or MD)
+    </div>
+  </pk-file-upload-content>
+</pk-file-upload>
