@@ -29,6 +29,64 @@ describe('ChatHistoryStorage', () => {
     if (loaded.kind === 'ok') expect(loaded.conversations[0].updatedAt).toBeInstanceOf(Date);
   });
 
+  it('round-trips URL ingestion state and whether a failed reply is retryable', () => {
+    const conversation: Conversation = {
+      id: 'c1',
+      title: 'Jane',
+      preview: 'Skills?',
+      updatedAt: new Date('2026-12-09T12:00:00Z'),
+      sources: [
+        { id: 's1', kind: 'url', url: 'https://x.dev', ingestion: { backend: 'https://api.dev', status: 'ready', sourceId: 'src_1' } },
+      ],
+      messages: [
+        { id: 'm1', role: 'assistant', content: 'Oops', status: 'error', error: 'No.', retryable: false, createdAt: new Date('2026-12-09T12:00:00Z') },
+      ],
+    };
+    history.save([conversation]);
+    expect(history.load()).toEqual({ kind: 'ok', conversations: [conversation] });
+  });
+
+  it('loads history saved before ingestion and retryability existed', () => {
+    storage.setItem(
+      CHAT_HISTORY_KEY,
+      JSON.stringify({
+        version: 1,
+        conversations: [
+          {
+            id: 'c1',
+            title: 'Old',
+            preview: 'q',
+            updatedAt: '2026-12-01T00:00:00Z',
+            sources: [{ id: 's1', kind: 'url', url: 'https://x.dev' }],
+            messages: [{ id: 'm1', role: 'assistant', content: 'x', status: 'error', createdAt: '2026-12-01T00:00:00Z' }],
+          },
+        ],
+      }),
+    );
+    const loaded = history.load();
+    expect(loaded.kind).toBe('ok');
+    if (loaded.kind !== 'ok') return;
+    expect(loaded.conversations[0].sources[0]).toEqual({ id: 's1', kind: 'url', url: 'https://x.dev' });
+    expect(loaded.conversations[0].messages[0].retryable).toBeUndefined();
+  });
+
+  it.each([
+    ['an unknown ingestion status', { backend: 'mock', status: 'done' }],
+    ['a missing backend', { status: 'ready' }],
+    ['a numeric source id', { backend: 'mock', status: 'ready', sourceId: 7 }],
+  ])('treats %s as invalid', (_, ingestion) => {
+    storage.setItem(
+      CHAT_HISTORY_KEY,
+      JSON.stringify({
+        version: 1,
+        conversations: [
+          { id: 'c1', title: 't', preview: '', updatedAt: '2026-12-01T00:00:00Z', sources: [{ id: 's1', kind: 'url', url: 'https://x.dev', ingestion }], messages: [] },
+        ],
+      }),
+    );
+    expect(history.load()).toEqual({ kind: 'invalid' });
+  });
+
   it('keeps an empty list distinct from a first visit', () => {
     history.save([]);
     expect(history.load()).toEqual({ kind: 'ok', conversations: [] });

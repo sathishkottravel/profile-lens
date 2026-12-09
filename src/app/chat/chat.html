@@ -51,8 +51,12 @@
             <app-profile-source-bar pkComposerTop class="px-0.5 pb-1" />
           }
         </pk-composer>
-        <p class="text-muted-foreground text-center text-xs">
-          Sample data. Answers are mocked and no files leave your browser.
+        <p class="text-muted-foreground text-center text-xs" data-testid="disclaimer">
+          @if (store.mode === 'mock') {
+            Sample data. Answers are mocked and no files leave your browser.
+          } @else {
+            Answers are AI-generated and may be inaccurate. Attached files stay in your browser.
+          }
         </p>
       </div>
     </main>

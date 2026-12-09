@@ -52,6 +52,18 @@ const REGENERATE: readonly MessageAction[] = [
               } @else if (message.content) {
                 <pk-markdown class="pl-markdown" linkPolicy="strict" [content]="message.content" />
               }
+              @if (store.activity(); as activity) {
+                @if (activity.replyId === message.id) {
+                  <p
+                    class="text-muted-foreground mt-2 text-xs"
+                    role="status"
+                    aria-live="polite"
+                    data-testid="activity"
+                  >
+                    {{ activity.text }}
+                  </p>
+                }
+              }
               @if (message.status === 'stopped') {
                 <p class="text-muted-foreground mt-2 text-xs">Response stopped.</p>
               }

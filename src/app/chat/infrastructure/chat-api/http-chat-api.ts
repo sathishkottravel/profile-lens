@@ -1,0 +1,144 @@
+import { InjectionToken } from '@angular/core';
+import { readySourceId } from '../../models/chat.models';
+import type { ChatApiService, ReplyEvent, ReplyRequest } from './chat-api.service';
+import { ChatApiError, fromHttpStatus } from './errors';
+import {
+  ChatRequest,
+  IngestionStatus,
+  IngestRequest,
+  parseEvent,
+  parseIngestionStatus,
+  PROTOCOL_VERSION,
+} from './protocol';
+import { readSseData } from './sse';
+
+/** The `fetch` the HTTP client uses; replaced in tests. */
+export const FETCH = new InjectionToken<typeof fetch>('FETCH', {
+  providedIn: 'root',
+  factory: () => (input, init) => fetch(input, init),
+});
+
+/** A reply that receives nothing (not even a ping) for this long is abandoned. */
+export const IDLE_TIMEOUT_MS = 60_000;
+/** Backend error bodies are kept for logs only, and only this much of them. */
+const MAX_DETAIL = 500;
+
+/**
+ * Backend mode: protocol v1 over `fetch`. JSON requests, replies streamed as Server-Sent Events.
+ * Sends no credentials of its own: provider keys stay on the backend.
+ */
+export class HttpChatApi implements ChatApiService {
+  readonly mode = 'backend' as const;
+  readonly backendId: string;
+
+  constructor(
+    private readonly baseUrl: string,
+    private readonly fetchFn: typeof fetch,
+    private readonly idleTimeoutMs = IDLE_TIMEOUT_MS,
+  ) {
+    this.backendId = baseUrl;
+  }
+
+  async ingest(url: string, signal: AbortSignal): Promise<IngestionStatus> {
+    const body: IngestRequest = { protocolVersion: PROTOCOL_VERSION, kind: 'url', url };
+    const response = await this.send('/sources', { method: 'POST', body: JSON.stringify(body) }, signal);
+    return parseIngestionStatus(await this.json(response));
+  }
+
+  async ingestionStatus(sourceId: string, signal: AbortSignal): Promise<IngestionStatus> {
+    const response = await this.send(`/sources/${encodeURIComponent(sourceId)}`, { method: 'GET' }, signal);
+    return parseIngestionStatus(await this.json(response));
+  }
+
+  async *streamReply(request: ReplyRequest, signal: AbortSignal): AsyncIterable<ReplyEvent> {
+    // Only URL sources this backend has read are sent; documents never leave the browser.
+    const localIdOf = new Map<string, string>();
+    for (const source of request.sources) {
+      const remote = readySourceId(source, this.backendId);
+      if (remote) localIdOf.set(remote, source.id);
+    }
+    const body: ChatRequest = {
+      protocolVersion: PROTOCOL_VERSION,
+      conversationId: request.conversationId,
+      question: request.question,
+      sourceIds: [...localIdOf.keys()],
+      history: request.history
+        .filter((m) => (m.status === 'done' || m.status === 'stopped') && m.content.trim() !== '')
+        .map(({ role, content }) => ({ role, content })),
+      attempt: request.attempt,
+    };
+
+    // Our own controller, so the idle timeout and an early exit can also end the request.
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const touch = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, this.idleTimeoutMs);
+    };
+
+    try {
+      touch();
+      const response = await this.send(
+        '/chat',
+        { method: 'POST', body: JSON.stringify(body), headers: { Accept: 'text/event-stream' } },
+        controller.signal,
+      );
+      if (!response.body) throw new ChatApiError('protocol', true, 'response has no body');
+
+      for await (const data of readSseData(response.body, touch)) {
+        const event = parseEvent(data);
+        if (!event) continue;
+        if (event.type === 'error') throw new ChatApiError(event.code, event.retryable, event.message);
+        if (event.type === 'citation') {
+          const sourceId = localIdOf.get(event.citation.sourceId);
+          if (sourceId) yield { type: 'citation', citation: { ...event.citation, sourceId } };
+          continue;
+        }
+        yield event;
+        if (event.type === 'done') return;
+      }
+      throw new ChatApiError('unavailable', true, 'stream ended without a done event');
+    } catch (error) {
+      if (timedOut && !signal.aborted) {
+        throw new ChatApiError('timeout', true, `no event for ${this.idleTimeoutMs} ms`);
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+      // Closes the connection if the reply ended early, so the backend can stop generating.
+      controller.abort();
+    }
+  }
+
+  private async send(path: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
+    const headers: Record<string, string> = { Accept: 'application/json', ...(init.headers as Record<string, string>) };
+    if (init.body !== undefined) headers['Content-Type'] = 'application/json';
+    let response: Response;
+    try {
+      response = await this.fetchFn(`${this.baseUrl}${path}`, { ...init, headers, signal });
+    } catch (error) {
+      if (signal.aborted) throw error;
+      throw new ChatApiError('unavailable', true, error instanceof Error ? error.message : String(error));
+    }
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '');
+      throw fromHttpStatus(response.status, detail.slice(0, MAX_DETAIL) || response.statusText);
+    }
+    return response;
+  }
+
+  private async json(response: Response): Promise<unknown> {
+    try {
+      return await response.json();
+    } catch {
+      throw new ChatApiError('protocol', true, 'response is not valid JSON');
+    }
+  }
+}

@@ -1,8 +1,11 @@
 import { TestBed } from '@angular/core/testing';
 import { BROWSER_STORAGE } from '../infrastructure/browser-storage';
 import { CHAT_HISTORY_KEY } from '../infrastructure/chat-history-storage';
-import { ASSISTANT_CLIENT, AssistantClient } from '../infrastructure/mock-assistant';
-import { AssistantEvent, AssistantRequest, Citation } from '../models/chat.models';
+import { ChatApiService, ReplyEvent, ReplyRequest } from '../infrastructure/chat-api/chat-api.service';
+import { ChatApiError } from '../infrastructure/chat-api/errors';
+import { IngestionStatus } from '../infrastructure/chat-api/protocol';
+import { MOCK_BACKEND } from '../models/chat.models';
+import { CitedSource } from '../utils/citations';
 import { MemoryStorage } from '../testing/memory-storage';
 import {
   ChatStore,
@@ -13,25 +16,36 @@ import {
 } from './chat-store';
 
 /**
- * Waits 100 ms (the "thinking" delay), then yields text chunks every 10 ms, then citations.
- * Fails after `failAfter` chunks when set.
+ * Waits 100 ms (the "thinking" delay), then yields text chunks every 10 ms, then citations and
+ * done. Fails after `failAfter` chunks when set. URLs are read at once.
  */
-class StubClient implements AssistantClient {
-  requests: AssistantRequest[] = [];
+class StubClient implements ChatApiService {
+  readonly mode = 'mock' as const;
+  readonly backendId = MOCK_BACKEND;
+  requests: ReplyRequest[] = [];
   chunks = ['Hello ', 'there ', 'friend'];
-  citations: Citation[] = [];
+  citations: CitedSource[] = [];
   failAfter: number | null = null;
 
-  async *stream(request: AssistantRequest, signal: AbortSignal): AsyncIterable<AssistantEvent> {
+  async ingest(url: string): Promise<IngestionStatus> {
+    return { sourceId: `remote-${url}`, status: 'ready' };
+  }
+
+  async ingestionStatus(sourceId: string): Promise<IngestionStatus> {
+    return { sourceId, status: 'ready' };
+  }
+
+  async *streamReply(request: ReplyRequest, signal: AbortSignal): AsyncIterable<ReplyEvent> {
     this.requests.push(request);
     await new Promise((r) => setTimeout(r, 90));
-    for (const [i, text] of this.chunks.entries()) {
-      if (i === this.failAfter) throw new Error('boom');
+    for (const [i, delta] of this.chunks.entries()) {
+      if (i === this.failAfter) throw new ChatApiError('internal', true, 'boom');
       await new Promise((r) => setTimeout(r, 10));
       if (signal.aborted) return;
-      yield { type: 'text', text };
+      yield { type: 'text-delta', delta };
     }
-    if (this.citations.length) yield { type: 'citations', citations: this.citations };
+    for (const citation of this.citations) yield { type: 'citation', citation };
+    yield { type: 'done' };
   }
 }
 
@@ -40,16 +54,6 @@ function file(name: string, size = 100): File {
   Object.defineProperty(f, 'size', { value: size });
   return f;
 }
-
-const cite = (sourceId: string): Citation => ({
-  id: `c-${sourceId}`,
-  sourceId,
-  kind: 'url',
-  label: 'example.com',
-  href: 'https://example.com/jane',
-  title: 'example.com/jane',
-  description: 'Profile',
-});
 
 describe('ChatStore', () => {
   let store: ChatStore;
@@ -60,7 +64,7 @@ describe('ChatStore', () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       providers: [
-        { provide: ASSISTANT_CLIENT, useValue: client },
+        { provide: ChatApiService, useValue: client },
         { provide: BROWSER_STORAGE, useValue: storage },
       ],
     });
@@ -187,10 +191,15 @@ describe('ChatStore', () => {
 
     it('attaches citations when the reply finishes', async () => {
       store.setProfileUrl('https://example.com/jane');
-      client.citations = [cite(store.sources()[0].id)];
+      const sourceId = store.sources()[0].id;
+      client.citations = [{ sourceId, title: 'Jane' }];
       store.send('skills');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(store.messages().at(-1)!.citations).toBeUndefined();
       await vi.runAllTimersAsync();
-      expect(store.messages().at(-1)!.citations).toEqual(client.citations);
+      expect(store.messages().at(-1)!.citations).toEqual([
+        expect.objectContaining({ sourceId, kind: 'url', label: 'example.com', href: 'https://example.com/jane', title: 'Jane' }),
+      ]);
     });
 
     it('a failed reply keeps its partial text and can be retried', async () => {

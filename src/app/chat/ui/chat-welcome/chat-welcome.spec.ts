@@ -1,14 +1,14 @@
 import { TestBed } from '@angular/core/testing';
 import { SUGGESTED_PROMPTS } from '../../data/mock-replies';
 import { ChatStore } from '../../state/chat-store';
-import { ASSISTANT_CLIENT } from '../../infrastructure/mock-assistant';
-import { flush, ManualAssistant } from '../../testing/manual-assistant';
+import { ChatApiService } from '../../infrastructure/chat-api/chat-api.service';
+import { flush, ManualChatApi } from '../../testing/manual-chat-api';
 import { ChatWelcome } from './chat-welcome';
 
 describe('ChatWelcome', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
-      providers: [{ provide: ASSISTANT_CLIENT, useValue: new ManualAssistant('Here is a **summary**.') }],
+      providers: [{ provide: ChatApiService, useValue: new ManualChatApi('Here is a **summary**.') }],
     });
   });
 

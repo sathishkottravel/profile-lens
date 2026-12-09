@@ -1,15 +1,21 @@
 import { computed, inject, Injectable, OnDestroy, signal } from '@angular/core';
 import { createMockConversations } from '../data/mock-conversations';
+import { ChatApiService, waitForIngestion } from '../infrastructure/chat-api/chat-api.service';
+import { ChatApiError, ChatErrorCode, toChatApiError } from '../infrastructure/chat-api/errors';
 import { ChatHistoryStorage } from '../infrastructure/chat-history-storage';
-import { ASSISTANT_CLIENT } from '../infrastructure/mock-assistant';
 import {
+  Citation,
   Conversation,
   documentsOf,
+  IngestionProgress,
   Message,
   NO_SOURCES,
   ProfileSource,
   profileUrlOf,
+  SourceIngestion,
+  UrlSource,
 } from '../models/chat.models';
+import { toCitation } from '../utils/citations';
 import { checkDocuments, DocumentCheck } from '../utils/document-rules';
 
 const TITLE_MAX = 48;
@@ -17,6 +23,17 @@ const TITLE_MAX = 48;
 export const SAVE_THROTTLE_MS = 500;
 export const REPLY_FAILED_MESSAGE = 'Something went wrong while answering. Try again.';
 export const HISTORY_NOT_SAVED_NOTICE = "History couldn't be saved in this browser.";
+
+/** What the user is told for each kind of failure. Backend error text is never shown. */
+export const REPLY_ERROR_MESSAGES: Record<ChatErrorCode, string> = {
+  invalid_request: "The assistant couldn't handle this request.",
+  source_unavailable: "Couldn't read the profile. Check the URL or try again.",
+  rate_limited: 'The assistant is busy right now. Wait a moment and try again.',
+  unavailable: "Couldn't reach the assistant. Check your connection and try again.",
+  timeout: 'The assistant took too long to answer. Try again.',
+  internal: REPLY_FAILED_MESSAGE,
+  protocol: REPLY_FAILED_MESSAGE,
+};
 
 let nextId = 0;
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${nextId++}`;
@@ -26,29 +43,67 @@ export function titleFrom(text: string): string {
   return oneLine.length > TITLE_MAX ? `${oneLine.slice(0, TITLE_MAX - 1).trimEnd()}…` : oneLine;
 }
 
+/** "Reading linkedin.com…" for a URL. */
+export function readingLabel(url: string): string {
+  let host = url;
+  try {
+    host = new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    // keep the raw text
+  }
+  return `Reading ${host}…`;
+}
+
+/** An activity label with exactly one trailing ellipsis. */
+function activityText(label: string): string {
+  return `${label.replace(/(…|\.\.\.)$/, '')}…`;
+}
+
+const isUrl = (s: ProfileSource): s is UrlSource => s.kind === 'url';
+
+/** Resolves when `signal` aborts. */
+function aborted(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    signal.addEventListener('abort', () => resolve(), { once: true });
+  });
+}
+
 /** What the open conversation is doing, for the UI. */
 export type ChatStatus = 'empty' | 'pending' | 'streaming' | 'idle';
 
+/** What the assistant is doing for a reply right now. Never saved. */
+export interface ReplyActivity {
+  replyId: string;
+  text: string;
+}
+
 /**
  * Application state for the chat feature: conversation history (saved in the browser), the open
- * conversation (or an unsaved draft when `activeId` is null), its profile sources, and replies.
- * Signals in, computed signals out; components never write state directly.
+ * conversation (or an unsaved draft when `activeId` is null), its profile sources and their
+ * ingestion, and replies. Signals in, computed signals out; components never write state directly.
  */
 @Injectable({ providedIn: 'root' })
 export class ChatStore implements OnDestroy {
-  private readonly client = inject(ASSISTANT_CLIENT);
+  private readonly api = inject(ChatApiService);
   private readonly history = inject(ChatHistoryStorage);
 
   private readonly _conversations = signal<Conversation[]>(this.restore());
   private readonly _activeId = signal<string | null>(null);
   private readonly _draftSources = signal<readonly ProfileSource[]>(NO_SOURCES);
   private readonly _generatingId = signal<string | null>(null);
+  private readonly _activity = signal<ReplyActivity | null>(null);
   private readonly _notices = signal<readonly string[]>([]);
   private controller: AbortController | null = null;
   /** Attempts per user message id, so the assistant knows a regenerate or retry from a first try. */
   private readonly attempts = new Map<string, number>();
+  /** Running URL ingestions, by the app's source id. */
+  private readonly ingestions = new Map<string, { controller: AbortController; done: Promise<void> }>();
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private saveFailed = false;
+
+  /** `mock` when no backend is configured. */
+  readonly mode = this.api.mode;
 
   // --- derived state -------------------------------------------------------------------------
 
@@ -64,6 +119,16 @@ export class ChatStore implements OnDestroy {
   readonly messages = computed<readonly Message[]>(() => this.activeConversation()?.messages ?? []);
   readonly sources = computed(() => this.activeConversation()?.sources ?? this._draftSources());
   readonly profileUrl = computed(() => profileUrlOf(this.sources()));
+  /**
+   * How far the assistant got reading the profile URL, for the current backend. A URL that this
+   * backend has not read yet counts as being read: reading starts as soon as it is shown.
+   */
+  readonly profileIngestion = computed<IngestionProgress | null>(() => {
+    const source = this.sources().find(isUrl);
+    if (!source) return null;
+    const ingestion = source.ingestion;
+    return ingestion && ingestion.backend === this.api.backendId ? ingestion.status : 'ingesting';
+  });
   readonly documents = computed(() => documentsOf(this.sources()));
   readonly title = computed(() => this.activeConversation()?.title ?? 'New chat');
   readonly isEmpty = computed(() => this.messages().length === 0);
@@ -75,6 +140,8 @@ export class ChatStore implements OnDestroy {
     if (last.status === 'streaming') return 'streaming';
     return 'idle';
   });
+  /** What the assistant is doing for the reply being generated, if anything. */
+  readonly activity = this._activity.asReadonly();
   private readonly lastReply = computed(() => {
     const last = this.messages().at(-1);
     return last?.role === 'assistant' ? last : null;
@@ -84,10 +151,10 @@ export class ChatStore implements OnDestroy {
     const reply = this.lastReply();
     return reply && (reply.status === 'done' || reply.status === 'stopped') ? reply.id : null;
   });
-  /** The latest reply, if it failed, so it can be retried. */
+  /** The latest reply, if it failed in a way that retrying can help. */
   readonly retryableId = computed(() => {
     const reply = this.lastReply();
-    return reply?.status === 'error' ? reply.id : null;
+    return reply?.status === 'error' && reply.retryable !== false ? reply.id : null;
   });
   readonly lastError = computed(() => {
     const reply = this.lastReply();
@@ -100,6 +167,7 @@ export class ChatStore implements OnDestroy {
 
   newChat(): void {
     this.cancel();
+    this.stopIngesting(this._draftSources());
     this._activeId.set(null);
     this._draftSources.set(NO_SOURCES);
     this._notices.set([]);
@@ -110,6 +178,7 @@ export class ChatStore implements OnDestroy {
     this.cancel();
     this._activeId.set(id);
     this._notices.set([]);
+    this.resumeIngestion();
   }
 
   rename(id: string, title: string): void {
@@ -120,6 +189,8 @@ export class ChatStore implements OnDestroy {
 
   delete(id: string): void {
     if (id === this._activeId()) this.newChat();
+    const conversation = this._conversations().find((c) => c.id === id);
+    if (conversation) this.stopIngesting(conversation.sources);
     this.write((list) => list.filter((c) => c.id !== id));
   }
 
@@ -167,6 +238,7 @@ export class ChatStore implements OnDestroy {
     this.controller?.abort();
     this.controller = null;
     this._generatingId.set(null);
+    this._activity.set(null);
     this.updateMessage(messageId, (m) => ({ ...m, status: 'stopped' }));
     this.saveNow();
   }
@@ -188,14 +260,23 @@ export class ChatStore implements OnDestroy {
 
   // --- sources -------------------------------------------------------------------------------
 
-  /** Sets the conversation's profile URL, replacing any previous one. */
+  /** Sets the conversation's profile URL, replacing any previous one, and starts reading it. */
   setProfileUrl(url: string): void {
-    const source: ProfileSource = { id: newId('src'), kind: 'url', url };
+    const source: UrlSource = { id: newId('src'), kind: 'url', url };
+    this.stopIngesting(this.sources());
     this.updateSources((list) => [source, ...list.filter((s) => s.kind !== 'url')]);
+    void this.ingest(source);
   }
 
   clearProfileUrl(): void {
+    this.stopIngesting(this.sources());
     this.updateSources((list) => list.filter((s) => s.kind !== 'url'));
+  }
+
+  /** Reads the profile URL again after it could not be read. */
+  retryIngestion(): void {
+    const source = this.sources().find(isUrl);
+    if (source && this.profileIngestion() === 'failed') void this.ingest(source);
   }
 
   addDocuments(files: readonly File[]): DocumentCheck {
@@ -218,11 +299,115 @@ export class ChatStore implements OnDestroy {
 
   ngOnDestroy(): void {
     this.controller?.abort();
+    for (const { controller } of this.ingestions.values()) controller.abort();
+    this.ingestions.clear();
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
       this.history.save(this._conversations());
     }
+  }
+
+  // --- ingestion -----------------------------------------------------------------------------
+
+  /**
+   * Reads a URL source for the current backend, resuming a read already in progress. Resolves
+   * when it is ready, failed or aborted; the outcome is saved on the source.
+   */
+  private ingest(source: UrlSource): Promise<void> {
+    this.ingestions.get(source.id)?.controller.abort();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const backend = this.api.backendId;
+    const previous = source.ingestion;
+    const resumeId =
+      previous?.backend === backend && previous.status === 'ingesting' ? previous.sourceId : undefined;
+    const set = (ingestion: SourceIngestion) => {
+      if (!signal.aborted) this.setIngestion(source.id, ingestion);
+    };
+
+    set({ backend, status: 'ingesting', ...(resumeId ? { sourceId: resumeId } : {}) });
+    const done = (async () => {
+      try {
+        let status = resumeId
+          ? await this.api.ingestionStatus(resumeId, signal)
+          : await this.api.ingest(source.url, signal);
+        set({ backend, status: status.status, sourceId: status.sourceId });
+        status = await waitForIngestion(this.api, status, signal);
+        set({ backend, status: status.status, sourceId: status.sourceId });
+        if (status.status === 'failed' && status.error) console.warn(`Profile could not be read: ${status.error}`);
+      } catch (error) {
+        if (signal.aborted) return;
+        console.warn('Profile could not be read:', error);
+        set({ backend, status: 'failed' });
+      } finally {
+        if (this.ingestions.get(source.id)?.controller === controller) this.ingestions.delete(source.id);
+      }
+    })();
+    this.ingestions.set(source.id, { controller, done });
+    return done;
+  }
+
+  /** Starts or resumes reading the open conversation's URL if this backend hasn't read it yet. */
+  private resumeIngestion(): void {
+    const source = this.sources().find(isUrl);
+    if (!source || this.ingestions.has(source.id)) return;
+    const ingestion = source.ingestion;
+    const settled =
+      ingestion?.backend === this.api.backendId && (ingestion.status === 'ready' || ingestion.status === 'failed');
+    if (!settled) void this.ingest(source);
+  }
+
+  private stopIngesting(sources: readonly ProfileSource[]): void {
+    for (const source of sources) {
+      const running = this.ingestions.get(source.id);
+      if (!running) continue;
+      running.controller.abort();
+      this.ingestions.delete(source.id);
+    }
+  }
+
+  private setIngestion(sourceId: string, ingestion: SourceIngestion): void {
+    const apply = (list: readonly ProfileSource[]) =>
+      list.some((s) => s.id === sourceId)
+        ? list.map((s) => (s.id === sourceId && s.kind === 'url' ? { ...s, ingestion } : s))
+        : list;
+    this._draftSources.update(apply);
+    if (this._conversations().some((c) => c.sources.some((s) => s.id === sourceId))) {
+      this.write((list) => list.map((c) => ({ ...c, sources: apply(c.sources) })));
+    }
+  }
+
+  /** The latest version of a source, wherever it lives (draft or saved conversation). */
+  private findSource(sourceId: string): ProfileSource | undefined {
+    return (
+      this._draftSources().find((s) => s.id === sourceId) ??
+      this._conversations()
+        .flatMap((c) => c.sources)
+        .find((s) => s.id === sourceId)
+    );
+  }
+
+  /** The latest version of a URL source, if the current backend has finished reading it. */
+  private readUrl(sourceId: string): UrlSource | null {
+    const latest = this.findSource(sourceId);
+    return latest?.kind === 'url' &&
+      latest.ingestion?.backend === this.api.backendId &&
+      latest.ingestion.status === 'ready'
+      ? latest
+      : null;
+  }
+
+  /** Waits until the URL is read for the current backend, reading it (again) if needed. */
+  private async ensureRead(url: UrlSource, signal: AbortSignal): Promise<UrlSource> {
+    const latest = this.findSource(url.id);
+    const running =
+      this.ingestions.get(url.id)?.done ?? this.ingest(latest?.kind === 'url' ? latest : url);
+    await Promise.race([running, aborted(signal)]);
+    if (signal.aborted) return url;
+    const read = this.readUrl(url.id);
+    if (!read) throw new ChatApiError('source_unavailable', true, 'profile could not be read');
+    return read;
   }
 
   // --- replies -------------------------------------------------------------------------------
@@ -251,32 +436,77 @@ export class ChatStore implements OnDestroy {
     };
     const history = conversation.messages.filter((m) => m.id !== question.id);
     const controller = new AbortController();
+    const { signal } = controller;
     this.controller = controller;
     this._generatingId.set(reply.id);
     this.patch(conversationId, (c) => ({ ...c, updatedAt: new Date(), messages: [...c.messages, reply] }));
 
+    const tools = new Map<string, string>();
+    const showActivity = () => {
+      const label = [...tools.values()].at(-1);
+      this._activity.set(label ? { replyId: reply.id, text: activityText(label) } : null);
+    };
+    let sources = conversation.sources;
+    const url = sources.find(isUrl);
+
     try {
-      const events = this.client.stream(
-        { question: question.content, sources: conversation.sources, history, attempt },
-        controller.signal,
+      if (url) {
+        let read = this.readUrl(url.id);
+        if (!read) {
+          this._activity.set({ replyId: reply.id, text: readingLabel(url.url) });
+          read = await this.ensureRead(url, signal);
+          if (signal.aborted) return;
+          this._activity.set(null);
+        }
+        const latest = read;
+        sources = sources.map((s) => (s.id === latest.id ? latest : s));
+      }
+
+      const citations: Citation[] = [];
+      const events = this.api.streamReply(
+        { conversationId, question: question.content, sources, history, attempt },
+        signal,
       );
       for await (const event of events) {
-        if (controller.signal.aborted) break;
-        if (event.type === 'text') {
-          this.updateMessage(reply.id, (m) => ({
-            ...m,
-            status: 'streaming',
-            content: m.content + event.text,
-          }));
-        } else {
-          this.updateMessage(reply.id, (m) => ({ ...m, citations: event.citations }));
+        if (signal.aborted) break;
+        switch (event.type) {
+          case 'text-delta':
+            this.updateMessage(reply.id, (m) => ({ ...m, status: 'streaming', content: m.content + event.delta }));
+            break;
+          case 'citation': {
+            if (citations.some((c) => c.sourceId === event.citation.sourceId)) break;
+            const citation = toCitation(event.citation, sources, `${reply.id}-cite-${citations.length}`);
+            if (citation) citations.push(citation);
+            break;
+          }
+          case 'tool-start':
+            tools.set(event.toolCallId, event.label ?? `Using ${event.name}`);
+            showActivity();
+            break;
+          case 'tool-end':
+            tools.delete(event.toolCallId);
+            showActivity();
+            break;
+          case 'done':
+            break;
         }
       }
-      if (!controller.signal.aborted) this.finish(reply.id, (m) => ({ ...m, status: 'done' }));
-    } catch {
-      if (!controller.signal.aborted) {
-        this.finish(reply.id, (m) => ({ ...m, status: 'error', error: REPLY_FAILED_MESSAGE }));
+      if (!signal.aborted) {
+        this.finish(reply.id, (m) => ({ ...m, status: 'done', ...(citations.length ? { citations } : {}) }));
       }
+    } catch (error) {
+      if (signal.aborted) return;
+      const failure = toChatApiError(error);
+      console.warn(`Reply failed (${failure.code})${failure.detail ? `: ${failure.detail}` : ''}`);
+      if (failure.code === 'source_unavailable' && url) {
+        this.setIngestion(url.id, { backend: this.api.backendId, status: 'failed' });
+      }
+      this.finish(reply.id, (m) => ({
+        ...m,
+        status: 'error',
+        error: REPLY_ERROR_MESSAGES[failure.code],
+        retryable: failure.retryable,
+      }));
     }
     // When aborted, cancel() has already marked the reply as stopped.
   }
@@ -284,6 +514,7 @@ export class ChatStore implements OnDestroy {
   private finish(replyId: string, fn: (m: Message) => Message): void {
     this.updateMessage(replyId, fn);
     this._generatingId.set(null);
+    this._activity.set(null);
     this.controller = null;
     this.saveNow();
   }

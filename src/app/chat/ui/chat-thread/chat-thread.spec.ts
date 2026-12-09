@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { ChatStore } from '../../state/chat-store';
-import { ASSISTANT_CLIENT } from '../../infrastructure/mock-assistant';
-import { flush, ManualAssistant, urlCitation } from '../../testing/manual-assistant';
+import { ChatApiService } from '../../infrastructure/chat-api/chat-api.service';
+import { flush, ManualChatApi, urlCitation } from '../../testing/manual-chat-api';
 import { ChatThread } from './chat-thread';
 
 const RICH_REPLY = `Intro paragraph.
@@ -22,10 +22,10 @@ const x = 1;
 [site](https://example.com)`;
 
 describe('ChatThread', () => {
-  let assistant: ManualAssistant;
+  let assistant: ManualChatApi;
 
   async function setup(question: string) {
-    TestBed.configureTestingModule({ providers: [{ provide: ASSISTANT_CLIENT, useValue: assistant }] });
+    TestBed.configureTestingModule({ providers: [{ provide: ChatApiService, useValue: assistant }] });
     const store = TestBed.inject(ChatStore);
     store.setProfileUrl('https://example.com/jane');
     store.send(question);
@@ -36,7 +36,7 @@ describe('ChatThread', () => {
   }
 
   it('renders the user message literally', async () => {
-    assistant = new ManualAssistant('ok');
+    assistant = new ManualChatApi('ok');
     const { el } = await setup('**bold** <b>tag</b>');
     const user = el.querySelector('[data-testid="user-turn"]')!;
     expect(user.textContent).toContain('**bold** <b>tag</b>');
@@ -44,7 +44,7 @@ describe('ChatThread', () => {
   });
 
   it('renders assistant Markdown and strips unsafe markup', async () => {
-    assistant = new ManualAssistant(RICH_REPLY);
+    assistant = new ManualChatApi(RICH_REPLY);
     const { el } = await setup('tell me');
     const reply = el.querySelector('[data-testid="assistant-turn"] .pl-markdown')!;
 
@@ -61,7 +61,7 @@ describe('ChatThread', () => {
   });
 
   it('copy puts the reply Markdown on the clipboard', async () => {
-    assistant = new ManualAssistant('Copy **me**');
+    assistant = new ManualChatApi('Copy **me**');
     const { fixture, el } = await setup('q');
     const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
 
@@ -74,7 +74,7 @@ describe('ChatThread', () => {
   });
 
   it('regenerate replaces the latest reply', async () => {
-    assistant = new ManualAssistant('first answer');
+    assistant = new ManualChatApi('first answer');
     const { fixture, el, store } = await setup('q');
     const firstId = store.messages()[1].id;
 
@@ -89,7 +89,7 @@ describe('ChatThread', () => {
   });
 
   it('hides actions while a reply streams', async () => {
-    assistant = new ManualAssistant();
+    assistant = new ManualChatApi();
     const { fixture, el } = await setup('q');
     assistant.push('partial ');
     await flush();
@@ -101,7 +101,7 @@ describe('ChatThread', () => {
   });
 
   it('shows a "Thinking…" status until the first text arrives', async () => {
-    assistant = new ManualAssistant();
+    assistant = new ManualChatApi();
     const { fixture, el } = await setup('q');
     const thinking = el.querySelector('[data-testid="thinking"]')!;
     expect(thinking.textContent).toContain('Thinking…');
@@ -115,7 +115,7 @@ describe('ChatThread', () => {
   });
 
   it('shows sources only once the reply has finished', async () => {
-    assistant = new ManualAssistant();
+    assistant = new ManualChatApi();
     const { fixture, el, store } = await setup('q');
     assistant.push('Answer ');
     assistant.cite(urlCitation(store.sources()[0].id, 'https://example.com/jane'));
@@ -132,7 +132,7 @@ describe('ChatThread', () => {
   });
 
   it('a failed reply keeps its text and offers Retry, which starts a new reply', async () => {
-    assistant = new ManualAssistant();
+    assistant = new ManualChatApi();
     const { fixture, el, store } = await setup('q');
     assistant.push('Partial ');
     assistant.fail();
@@ -155,7 +155,7 @@ describe('ChatThread', () => {
   });
 
   it('offers Retry only on the latest failed reply', async () => {
-    assistant = new ManualAssistant();
+    assistant = new ManualChatApi();
     const { fixture, el, store } = await setup('q');
     assistant.fail();
     await flush();
@@ -168,5 +168,35 @@ describe('ChatThread', () => {
     const errors = el.querySelectorAll('[data-testid="reply-error"]');
     expect(errors).toHaveLength(1);
     expect(errors[0].textContent).not.toContain('Retry');
+  });
+
+  it('shows what the assistant is doing under the reply, then removes it', async () => {
+    assistant = new ManualChatApi();
+    const { fixture, el } = await setup('q');
+    assistant.toolStart('t1', 'Reading example.com');
+    await flush();
+    await fixture.whenStable();
+    const activity = el.querySelector('[data-testid="assistant-turn"] [data-testid="activity"]')!;
+    expect(activity.textContent?.trim()).toBe('Reading example.com…');
+    expect(activity.getAttribute('role')).toBe('status');
+    expect(activity.getAttribute('aria-live')).toBe('polite');
+
+    assistant.toolEnd('t1');
+    assistant.push('Answer');
+    assistant.end();
+    await flush();
+    await fixture.whenStable();
+    expect(el.querySelector('[data-testid="activity"]')).toBeNull();
+  });
+
+  it('a non-retryable failure shows its message without Retry', async () => {
+    assistant = new ManualChatApi();
+    const { fixture, el } = await setup('q');
+    assistant.fail('invalid_request', false);
+    await flush();
+    await fixture.whenStable();
+    const error = el.querySelector('[data-testid="reply-error"]')!;
+    expect(error.textContent).toContain("The assistant couldn't handle this request.");
+    expect(error.textContent).not.toContain('Retry');
   });
 });

@@ -26,9 +26,26 @@ export interface Attachment {
   file?: File;
 }
 
+/** The `SourceIngestion.backend` of sources read in mock mode. */
+export const MOCK_BACKEND = 'mock';
+
+/** Progress of reading a profile URL for the assistant. */
+export type IngestionProgress = 'ingesting' | 'ready' | 'failed';
+
+/**
+ * How far the assistant got reading a profile URL. Tied to the backend that read it (`'mock'` or the
+ * backend URL): with a different backend the URL counts as not read yet.
+ */
+export interface SourceIngestion {
+  backend: string;
+  status: IngestionProgress;
+  /** The backend's id for the source, once it has issued one. */
+  sourceId?: string;
+}
+
 /** Something the conversation is about: a profile URL or an attached document. */
 export type ProfileSource =
-  | { id: string; kind: 'url'; url: string }
+  | { id: string; kind: 'url'; url: string; ingestion?: SourceIngestion }
   | { id: string; kind: 'document'; attachment: Attachment };
 
 export type UrlSource = Extract<ProfileSource, { kind: 'url' }>;
@@ -63,6 +80,8 @@ export interface Message {
   citations?: readonly Citation[];
   /** User-facing reason, when `status` is `error`. */
   error?: string;
+  /** Whether retrying a failed reply can help. A failed reply without it counts as retryable. */
+  retryable?: boolean;
 }
 
 /** A conversation with its sources and thread. */
@@ -76,21 +95,6 @@ export interface Conversation {
   messages: readonly Message[];
 }
 
-/** What the assistant is asked to answer. */
-export interface AssistantRequest {
-  question: string;
-  sources: readonly ProfileSource[];
-  /** Earlier messages, oldest first, for context. */
-  history: readonly Message[];
-  /** 1 for a new question; increases with each regenerate or retry of the same question. */
-  attempt: number;
-}
-
-/** One piece of a streamed reply. */
-export type AssistantEvent =
-  | { type: 'text'; text: string }
-  | { type: 'citations'; citations: readonly Citation[] };
-
 export const NO_SOURCES: readonly ProfileSource[] = [];
 
 export function profileUrlOf(sources: readonly ProfileSource[]): string | null {
@@ -99,6 +103,13 @@ export function profileUrlOf(sources: readonly ProfileSource[]): string | null {
 
 export function documentsOf(sources: readonly ProfileSource[]): Attachment[] {
   return sources.filter((s): s is DocumentSource => s.kind === 'document').map((s) => s.attachment);
+}
+
+/** The backend id of a URL source that `backend` has finished reading, else null. */
+export function readySourceId(source: ProfileSource, backend: string): string | null {
+  if (source.kind !== 'url') return null;
+  const ingestion = source.ingestion;
+  return ingestion?.backend === backend && ingestion.status === 'ready' ? (ingestion.sourceId ?? null) : null;
 }
 
 export function hasSources(sources: readonly ProfileSource[]): boolean {

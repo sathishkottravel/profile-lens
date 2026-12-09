@@ -5,6 +5,7 @@ import {
   hasSources,
   ProfileSource,
   profileUrlOf,
+  readySourceId,
   sourceLabel,
 } from './chat.models';
 
@@ -45,5 +46,19 @@ describe('chat models', () => {
     expect(describeSources([cv, notes, url])).toBe(
       'linkedin.com/in/jane-doe, jane-cv.pdf and notes.md',
     );
+  });
+
+  it('gives the backend id of a URL only when that backend has finished reading it', () => {
+    const read = (status: 'ingesting' | 'ready' | 'failed', backend = 'https://api.dev', sourceId?: string): ProfileSource => ({
+      ...url,
+      ingestion: { backend, status, sourceId },
+    } as ProfileSource);
+    expect(readySourceId(read('ready', 'https://api.dev', 'src_1'), 'https://api.dev')).toBe('src_1');
+    expect(readySourceId(read('ready', 'mock', 'src_1'), 'https://api.dev')).toBeNull();
+    expect(readySourceId(read('ingesting', 'https://api.dev', 'src_1'), 'https://api.dev')).toBeNull();
+    expect(readySourceId(read('failed', 'https://api.dev', 'src_1'), 'https://api.dev')).toBeNull();
+    expect(readySourceId(read('ready'), 'https://api.dev')).toBeNull();
+    expect(readySourceId(url, 'https://api.dev')).toBeNull();
+    expect(readySourceId(cv, 'https://api.dev')).toBeNull();
   });
 });
