@@ -83,20 +83,7 @@ The latest completed assistant reply SHALL offer a regenerate action that replac
 - **THEN** that reply is replaced by a new streaming reply, and earlier messages are unchanged
 
 ### Requirement: Mock assistant responses
-When no backend is configured (mock mode), replies SHALL come from a local mock that streams canned Markdown replies chosen by the question's topic. Replies SHALL reference the conversation's profile source, SHALL cite the sources they draw on, and SHALL make no network requests. The mock SHALL wait briefly before the first part of a reply, and SHALL report a short tool activity while it does. A question containing the phrase `simulate error` (any letter case) SHALL make the first reply to that message fail after part of it has streamed; retries and all other questions SHALL succeed.
-
-In addition, mock replies SHALL emit agent events:
-
-- execution status;
-- a tool call with input and output;
-- retrieval references with an inline citation marker, when the conversation has a source;
-- diagnostics with a mock trace ID, the chosen model and token counts.
-
-These trigger phrases (any letter case) SHALL exercise the other paths:
-
-- `simulate-approval`: an approval request, and a continuation for each decision;
-- `simulate-tool-error`: a failed tool call followed by a normal reply;
-- `simulate-table`: a structured table, a key-value block and a JSON block.
+When no backend is configured (mock mode), replies SHALL come from a local mock that streams canned Markdown replies chosen by the question's topic. Replies SHALL reference the conversation's profile source, SHALL cite the sources they draw on, and SHALL make no network requests. The mock SHALL wait briefly before the first part of a reply, and SHALL report a short tool activity while it does.
 
 #### Scenario: Profile-aware mock reply
 - **WHEN** the user asks about skills in a conversation whose source is `https://example.com/jane`
@@ -106,17 +93,33 @@ These trigger phrases (any letter case) SHALL exercise the other paths:
 - **WHEN** any message is sent in mock mode
 - **THEN** no HTTP request is made by the chat feature
 
-#### Scenario: Simulated failure
-- **WHEN** the user sends "What are their skills? simulate error"
-- **THEN** part of a reply streams in and the reply then fails, and retrying it produces a complete reply
-
 #### Scenario: Mock activity
 - **WHEN** a mock reply to a conversation with a profile source is pending
 - **THEN** an activity line names the source being read
 
+### Requirement: Mock agent events
+In mock mode, replies SHALL emit agent events:
+
+- execution status;
+- a tool call with input and output;
+- retrieval references with an inline citation marker, when the conversation has a source;
+- diagnostics with a mock trace ID, the chosen model and token counts.
+
 #### Scenario: Mock agent events
 - **WHEN** in mock mode the user asks about skills in a conversation with a profile URL
 - **THEN** the reply shows a finished tool card, a "Retrieved" list, an inline citation chip, and a Details panel with a mock trace ID and token counts
+
+### Requirement: Mock trigger phrases
+In mock mode, these phrases in a question (any letter case) SHALL exercise the failure and agent paths:
+
+- `simulate error`: the first reply to that message fails after part of it has streamed; retries and all other questions succeed;
+- `simulate-approval`: an approval request, and a continuation for each decision;
+- `simulate-tool-error`: a failed tool call followed by a normal reply;
+- `simulate-table`: a structured table, a key-value block and a JSON block.
+
+#### Scenario: Simulated failure
+- **WHEN** the user sends "What are their skills? simulate error"
+- **THEN** part of a reply streams in and the reply then fails, and retrying it produces a complete reply
 
 #### Scenario: Mock approval
 - **WHEN** the user sends "Draft an intro email simulate-approval"
