@@ -94,7 +94,7 @@
 
 ## 7. Integration check
 
-- [ ] 7.1 Run the final checks:
+- [x] 7.1 Run the final checks:
   - `npx ng build` and `npx ng test --watch=false` pass, with 377 tests.
   - `openspec validate production-readiness --strict` passes.
   - `git status` shows no change to `public/config.json` from this change.
