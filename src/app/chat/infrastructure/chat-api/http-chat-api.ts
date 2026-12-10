@@ -6,8 +6,10 @@ import {
   ChatRequest,
   IngestionStatus,
   IngestRequest,
+  ModelList,
   parseEvent,
   parseIngestionStatus,
+  parseModelList,
   PROTOCOL_VERSION,
 } from './protocol';
 import { readSseData } from './sse';
@@ -67,6 +69,8 @@ export class HttpChatApi implements ChatApiService {
         .map(({ role, content }) => ({ role, content })),
       attempt: request.attempt,
     };
+    if (request.model) body.model = request.model;
+    if (request.approval) body.approval = { ...request.approval };
 
     // Our own controller, so the idle timeout and an early exit can also end the request.
     const controller = new AbortController();
@@ -100,6 +104,15 @@ export class HttpChatApi implements ChatApiService {
           if (sourceId) yield { type: 'citation', citation: { ...event.citation, sourceId } };
           continue;
         }
+        if (event.type === 'retrieval') {
+          // Passages are reported by app source id; ones from sources we didn't send are dropped.
+          const references = event.references.flatMap((r) => {
+            const sourceId = localIdOf.get(r.sourceId);
+            return sourceId ? [{ ...r, sourceId }] : [];
+          });
+          if (references.length) yield { ...event, references };
+          continue;
+        }
         yield event;
         if (event.type === 'done') return;
       }
@@ -114,6 +127,16 @@ export class HttpChatApi implements ChatApiService {
       signal.removeEventListener('abort', abort);
       // Closes the connection if the reply ended early, so the backend can stop generating.
       controller.abort();
+    }
+  }
+
+  async listModels(signal: AbortSignal): Promise<ModelList | null> {
+    try {
+      const response = await this.send('/models', { method: 'GET' }, signal);
+      return parseModelList(await this.json(response));
+    } catch {
+      // Model choice is optional: any failure leaves the backend default in place.
+      return null;
     }
   }
 

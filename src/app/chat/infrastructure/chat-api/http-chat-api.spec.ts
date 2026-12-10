@@ -305,4 +305,77 @@ describe('HttpChatApi', () => {
       expect(fetchFn.mock.calls[0][1]?.signal?.aborted).toBe(true);
     });
   });
+
+  describe('agent extension', () => {
+    it('sends model and approval only when they are set', async () => {
+      const fetchFn = fetchReturning(new Response(sse({ type: 'done' })), new Response(sse({ type: 'done' })));
+      const api = new HttpChatApi(BASE, fetchFn);
+      await collect(api.streamReply(request(), new AbortController().signal));
+      await collect(
+        api.streamReply(
+          request({ model: 'anthropic:claude-sonnet-5-5', approval: { approvalId: 'apr_1', decision: 'approve' } }),
+          new AbortController().signal,
+        ),
+      );
+      const first = JSON.parse(fetchFn.mock.calls[0][1]?.body as string);
+      const second = JSON.parse(fetchFn.mock.calls[1][1]?.body as string);
+      expect(first).not.toHaveProperty('model');
+      expect(first).not.toHaveProperty('approval');
+      expect(second.model).toBe('anthropic:claude-sonnet-5-5');
+      expect(second.approval).toEqual({ approvalId: 'apr_1', decision: 'approve' });
+      expect(second.question).toBe('What are their key skills?');
+    });
+
+    it('maps retrieval references to app source ids and drops unknown sources', async () => {
+      const fetchFn = fetchReturning(
+        new Response(
+          sse(
+            {
+              type: 'retrieval',
+              references: [
+                { sourceId: 'src_9', snippet: 'Led the team' },
+                { sourceId: 'src_unknown', snippet: 'Not ours' },
+              ],
+            },
+            { type: 'retrieval', references: [{ sourceId: 'src_unknown', snippet: 'x' }] },
+            { type: 'done', awaiting: 'approval' },
+          ),
+        ),
+      );
+      const events = await collect(new HttpChatApi(BASE, fetchFn).streamReply(request(), new AbortController().signal));
+      expect(events).toEqual([
+        { type: 'retrieval', references: [{ sourceId: 'local-url', snippet: 'Led the team' }] },
+        { type: 'done', awaiting: 'approval' },
+      ]);
+    });
+
+    it('lists models from GET /models', async () => {
+      const fetchFn = fetchReturning(
+        new Response(
+          JSON.stringify({
+            default: 'google_genai:gemini-3.5-flash',
+            models: [
+              { id: 'google_genai:gemini-3.5-flash', default: true },
+              { id: 'openai:gpt-5-mini', default: false },
+            ],
+          }),
+        ),
+      );
+      const list = await new HttpChatApi(BASE, fetchFn).listModels(new AbortController().signal);
+      expect(fetchFn.mock.calls[0][0]).toBe(`${BASE}/models`);
+      expect(fetchFn.mock.calls[0][1]?.method).toBe('GET');
+      expect(list?.default).toBe('google_genai:gemini-3.5-flash');
+      expect(list?.models.map((m) => m.id)).toEqual(['google_genai:gemini-3.5-flash', 'openai:gpt-5-mini']);
+    });
+
+    it.each([
+      ['a network failure', () => new TypeError('Failed to fetch')],
+      ['an HTTP error', () => new Response('nope', { status: 500 })],
+      ['a malformed body', () => new Response(JSON.stringify({ models: 'x' }))],
+      ['invalid JSON', () => new Response('{oops')],
+    ])('returns null for %s', async (_name, make) => {
+      const fetchFn = fetchReturning(make());
+      expect(await new HttpChatApi(BASE, fetchFn).listModels(new AbortController().signal)).toBeNull();
+    });
+  });
 });

@@ -3,7 +3,7 @@ import { BROWSER_STORAGE } from '../infrastructure/browser-storage';
 import { CHAT_HISTORY_KEY } from '../infrastructure/chat-history-storage';
 import { ChatApiService, ReplyEvent, ReplyRequest } from '../infrastructure/chat-api/chat-api.service';
 import { ChatApiError } from '../infrastructure/chat-api/errors';
-import { IngestionStatus } from '../infrastructure/chat-api/protocol';
+import { IngestionStatus, ModelList } from '../infrastructure/chat-api/protocol';
 import { MOCK_BACKEND } from '../models/chat.models';
 import { CitedSource } from '../utils/citations';
 import { MemoryStorage } from '../testing/memory-storage';
@@ -33,6 +33,10 @@ class StubClient implements ChatApiService {
 
   async ingestionStatus(sourceId: string): Promise<IngestionStatus> {
     return { sourceId, status: 'ready' };
+  }
+
+  async listModels(): Promise<ModelList | null> {
+    return null;
   }
 
   async *streamReply(request: ReplyRequest, signal: AbortSignal): AsyncIterable<ReplyEvent> {

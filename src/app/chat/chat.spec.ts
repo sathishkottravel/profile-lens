@@ -60,13 +60,13 @@ describe('Chat workspace', () => {
   it('shows thinking, then streaming, then the Sources row', async () => {
     store.setProfileUrl('https://example.com/jane');
     await typeAndSend('What are their key skills?');
-    expect(el.querySelector('[data-testid="thinking"]')).toBeTruthy();
+    expect(el.querySelector('[data-testid="agent-status"][data-phase="thinking"]')).toBeTruthy();
     expect(stopButton()).toBeTruthy();
 
     assistant.push('Strong ');
     await flush();
     await fixture.whenStable();
-    expect(el.querySelector('[data-testid="thinking"]')).toBeNull();
+    expect(el.querySelector('[data-testid="agent-status"][data-phase="thinking"]')).toBeNull();
     expect(el.querySelector('[data-testid="reply-sources"]')).toBeNull();
 
     assistant.cite(urlCitation(store.sources()[0].id, 'https://example.com/jane'));
@@ -77,12 +77,32 @@ describe('Chat workspace', () => {
     expect(sendButton()).toBeTruthy();
   });
 
+  it('blocks the composer with a hint while the latest reply awaits approval', async () => {
+    await typeAndSend('Draft an intro email');
+    assistant.emit({ type: 'approval-request', request: { approvalId: 'apr_1', title: 'Send email' } });
+    assistant.end('approval');
+    await flush();
+    await fixture.whenStable();
+
+    const hint = el.querySelector('[data-testid="approval-hint"]')!;
+    expect(hint.textContent).toContain('Approve or reject the pending request');
+    composer().value.set('Another question');
+    await fixture.whenStable();
+    expect(sendButton()!.disabled).toBe(true);
+    expect(el.querySelector('pk-composer textarea')?.getAttribute('aria-describedby')).toContain('approval-hint');
+
+    [...el.querySelectorAll<HTMLButtonElement>('[data-testid="approval-card"] button')].find((b) => b.textContent?.trim() === 'Reject')!.click();
+    await flush();
+    await fixture.whenStable();
+    expect(el.querySelector('[data-testid="approval-hint"]')).toBeNull();
+  });
+
   it('stop while thinking ends the reply with no text', async () => {
     await typeAndSend('question');
     stopButton()!.click();
     await flush();
     await fixture.whenStable();
-    expect(el.querySelector('[data-testid="thinking"]')).toBeNull();
+    expect(el.querySelector('[data-testid="agent-status"][data-phase="thinking"]')).toBeNull();
     expect(store.messages().at(-1)).toMatchObject({ status: 'stopped', content: '' });
     expect(sendButton()).toBeTruthy();
   });

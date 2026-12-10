@@ -5,11 +5,12 @@ import { ConversationRename, PkConversationListImports } from '@prompt-kit/conve
 import { HlmButton } from '@spartan-ng/helm/button';
 import { HlmSidebarImports, HlmSidebarService } from '@spartan-ng/helm/sidebar';
 import { ChatStore } from '../../state/chat-store';
+import { ClearHistoryDialog } from '../clear-history-dialog/clear-history-dialog';
 
 @Component({
   selector: 'app-chat-sidebar',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [HlmSidebarImports, PkConversationListImports, HlmButton, NgIcon],
+  imports: [HlmSidebarImports, PkConversationListImports, HlmButton, NgIcon, ClearHistoryDialog],
   providers: [provideIcons({ lucideScanSearch, lucideSquarePen })],
   host: { class: 'contents' },
   template: `
@@ -39,6 +40,11 @@ import { ChatStore } from '../../state/chat-store';
         </pk-conversation-list>
       </nav>
     </div>
+    @if (store.hasHistory()) {
+      <div hlmSidebarFooter class="border-t px-2 py-2">
+        <app-clear-history-dialog [count]="store.conversations().length" (confirmed)="clearAll()" />
+      </div>
+    }
   `,
 })
 export class ChatSidebar {
@@ -52,6 +58,11 @@ export class ChatSidebar {
 
   protected select(id: string): void {
     this.store.select(id);
+    this.closeOnMobile();
+  }
+
+  protected clearAll(): void {
+    this.store.clearAll();
     this.closeOnMobile();
   }
 

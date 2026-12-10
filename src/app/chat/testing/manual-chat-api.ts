@@ -1,6 +1,6 @@
 import type { ChatApiService, ReplyEvent, ReplyRequest } from '../infrastructure/chat-api/chat-api.service';
 import { ChatApiError, ChatErrorCode } from '../infrastructure/chat-api/errors';
-import { IngestionStatus, IngestionState } from '../infrastructure/chat-api/protocol';
+import { IngestionStatus, IngestionState, ModelList } from '../infrastructure/chat-api/protocol';
 import { Citation, MOCK_BACKEND } from '../models/chat.models';
 import { CitedSource } from '../utils/citations';
 
@@ -18,10 +18,16 @@ interface PendingIngestion {
  */
 export class ManualChatApi implements ChatApiService {
   readonly requests: ReplyRequest[] = [];
+  /** The abort signal of each reply request, in order. */
+  readonly signals: AbortSignal[] = [];
   readonly ingested: string[] = [];
   readonly pendingIngestions: PendingIngestion[] = [];
   /** How ingestion settles on its own; `null` leaves it to `settleIngestion`. */
   autoIngest: IngestionState | null = 'ready';
+  /** What `listModels` returns; `null` simulates a failed model list. */
+  models: ModelList | null = null;
+  /** How the last stream ended: `done` (with its fields), or not at all yet. */
+  doneEvent: Extract<ReplyEvent, { type: 'done' }> = { type: 'done' };
   private queue: ReplyEvent[] = [];
   private finished = false;
   private failure: ChatApiError | null = null;
@@ -84,9 +90,21 @@ export class ManualChatApi implements ChatApiService {
     this.wake?.();
   }
 
-  end(): void {
+  /** Queues any reply events, such as agent-extension events. */
+  emit(...events: ReplyEvent[]): void {
+    this.queue.push(...events);
+    this.wake?.();
+  }
+
+  /** Ends the reply; `awaiting` pauses it for an approval decision. */
+  end(awaiting?: 'approval'): void {
+    this.doneEvent = awaiting ? { type: 'done', awaiting } : { type: 'done' };
     this.finished = true;
     this.wake?.();
+  }
+
+  async listModels(): Promise<ModelList | null> {
+    return this.models && structuredClone(this.models);
   }
 
   /** Makes the current reply fail once the queued events have been yielded. */
@@ -97,6 +115,7 @@ export class ManualChatApi implements ChatApiService {
 
   async *streamReply(request: ReplyRequest, signal: AbortSignal): AsyncIterable<ReplyEvent> {
     this.requests.push(request);
+    this.signals.push(signal);
     if (this.instant !== null) {
       yield { type: 'text-delta', delta: this.instant };
       yield { type: 'done' };
@@ -113,7 +132,7 @@ export class ManualChatApi implements ChatApiService {
       }
       if (this.failure) throw this.failure;
       if (this.finished) {
-        yield { type: 'done' };
+        yield this.doneEvent;
         return;
       }
       await new Promise<void>((resolve) => (this.wake = resolve));

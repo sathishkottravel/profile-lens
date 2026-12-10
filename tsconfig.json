@@ -27,7 +27,14 @@
       "@spartan-ng/helm/dropdown-menu": ["./libs/ui/dropdown-menu/src/index.ts"],
       "@spartan-ng/helm/attachment": ["./libs/ui/attachment/src/index.ts"],
       "@spartan-ng/helm/alert": ["./libs/ui/alert/src/index.ts"],
-      "@spartan-ng/helm/hover-card": ["./libs/ui/hover-card/src/index.ts"]
+      "@spartan-ng/helm/hover-card": ["./libs/ui/hover-card/src/index.ts"],
+      "@spartan-ng/helm/badge": ["./libs/ui/badge/src/index.ts"],
+      "@spartan-ng/helm/spinner": ["./libs/ui/spinner/src/index.ts"],
+      "@spartan-ng/helm/card": ["./libs/ui/card/src/index.ts"],
+      "@spartan-ng/helm/input-group": ["./libs/ui/input-group/src/index.ts"],
+      "@spartan-ng/helm/progress": ["./libs/ui/progress/src/index.ts"],
+      "@spartan-ng/helm/collapsible": ["./libs/ui/collapsible/src/index.ts"],
+      "@spartan-ng/helm/alert-dialog": ["./libs/ui/alert-dialog/src/index.ts"]
     }
   },
   "angularCompilerOptions": {

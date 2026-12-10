@@ -13,7 +13,13 @@ The frontend reads `config.json`, which sits next to `index.html`, at startup:
 ```
 
 - `apiBaseUrl` can be an absolute `http(s)` URL or a root-relative path such as `/api`. A root-relative path works behind a reverse proxy or with an `ng serve` proxy config.
-- If the value is empty, missing or invalid, the app runs in **mock mode**. Mock mode simulates everything in the browser and makes no network requests.
+- If the value is empty, missing or invalid, the app runs in **mock mode**. Mock mode simulates everything in the browser and makes no network requests. Mock replies emit every agent-extension event (below), and these phrases in a question (any letter case) exercise the other paths:
+  - `simulate error`: the reply fails part-way, and Retry succeeds;
+  - `simulate-approval`: the reply pauses on an approval request, and Approve or Reject continues it;
+  - `simulate-tool-error`: a tool call fails, and the reply still finishes;
+  - `simulate-table`: the reply adds a table, a key-value list and a JSON block.
+
+  One more trigger goes in the profile URL rather than the question: a URL containing `simulate-ingest-error` (lower case) fails to be read the first time, and reading it again succeeds.
 - The frontend reads `apiBaseUrl` and ignores every other field. **Never put secrets in `config.json`**, because it is a public file.
 - **LLM credentials stay on the backend.** Keep provider keys in server environment variables or a secret manager. The frontend never sends an `Authorization` header or any provider key.
 
@@ -103,6 +109,101 @@ data: {"type":"text-delta","delta":"Jane's strongest skills are "}
 data: {"type":"text-delta","delta":"**Angular** and **TypeScript**."}
 
 data: {"type":"citation","citation":{"sourceId":"src_7f3a","title":"Jane Doe – LinkedIn","snippet":"Senior front-end engineer"}}
+
+data: {"type":"done","finishReason":"stop"}
+
+```
+
+## Agent extension (optional, still `protocolVersion: 1`)
+
+These events and fields let the app show what an agent *observably* does: its phase, tool calls, retrieved passages, approvals, structured output and usage. All of them are optional. A backend that sends none of them keeps working exactly as before. Older apps ignore them, because unknown event types and fields are ignored.
+
+Model reasoning is never shown: an event such as `reasoning` is an unknown type and is dropped.
+
+Every new field is validated. A known event with a malformed field is a `protocol` failure (the user sees the generic failure message and Retry). The one exception is `structured`: a block of an unknown `kind`, or with a malformed shape, is skipped and the reply continues.
+
+### New stream events
+
+| `type` | Fields | Meaning |
+|---|---|---|
+| `status` | `status: "thinking" \| "retrieving" \| "calling-tool" \| "awaiting-approval" \| "writing"`, `label?` | The agent's current phase, shown live above the reply. Without `status` events the app derives it: Thinking until the first text, Calling a tool while one runs, then Writing. |
+| `retrieval` | `toolCallId?`, `references: [{ sourceId, snippet, title?, score?, location? }]` | Passages the agent retrieved, listed under the reply as "Retrieved (n)". `sourceId` must be one of the request's `sourceIds`; other passages are dropped. At most 10 per reply are kept. |
+| `approval-request` | `approvalId, title, description?, action?, severity?: "info" \| "warning" \| "destructive", parameters?: [{ label, value }]` | The agent wants to take an action. The app shows an approval card. End the stream with `done` + `awaiting: "approval"` and wait for the decision request (below). |
+| `structured` | `block`: `{ kind: "table", title?, columns: string[], rows: string[][] }` \| `{ kind: "key-value", title?, items: [{ label, value }] }` \| `{ kind: "json", title?, data }` | Structured output rendered as a table, a labelled list or highlighted JSON. Values are always shown as text, never as HTML. |
+| `diagnostics` | `traceId?, model?, usage?: { inputTokens?, outputTokens?, totalTokens? }` | Shown in the reply's Details panel. The app measures latency itself. |
+
+### New fields on existing events
+
+| Event | Field | Meaning |
+|---|---|---|
+| `tool-start` | `input?` (any JSON) | The tool's arguments, shown when the tool card is expanded. |
+| `tool-end` | `output?` (any JSON), `errorText?: string` | The tool's result, or why it failed (`status: "error"`). Inputs and outputs over 4 KB are saved truncated. |
+| `citation` | `marker?: number` (a positive integer) | The reply text refers to this citation as `[marker]`, for example `[1]`. The app turns matching markers into citation chips. Markers inside code are never converted. |
+| `done` | `awaiting?: "approval"` | The reply is paused on an approval request, not finished. |
+
+### New request fields on `POST /chat`
+
+| Field | Meaning |
+|---|---|
+| `model?: string` | The model the user chose, one of the ids from `GET /models`. Left out when the user hasn't chosen one: use your default. |
+| `approval?: { approvalId, decision: "approve" \| "reject" }` | The user's decision on a paused reply. |
+
+**Approval resume contract.** The backend keeps no state between requests. A decision request repeats the original `question`, `history` and `sourceIds`, adds `approval`, and has a higher `attempt`. Reproduce the context from them, act on the decision (run the action, or don't), and stream the *continuation*: the app appends it to the same reply. A failed decision request can be retried, and the retry resends the same decision.
+
+### `GET /models`
+
+Response:
+
+```json
+{
+  "default": "google_genai:gemini-3.5-flash",
+  "models": [
+    { "id": "google_genai:gemini-3.5-flash", "default": true },
+    { "id": "openai:gpt-5-mini", "default": false },
+    { "id": "anthropic:claude-sonnet-5-5", "default": false }
+  ]
+}
+```
+
+The app requests it once at startup. Ids are opaque, and the app derives only the maker label from the provider prefix (`google_genai`, `openai`, `anthropic`). If the request fails, or the body is malformed, the picker shows "Default model" and requests carry no `model`. No error is shown.
+
+### Example transcript with an approval request
+
+First request: `{ …, "question": "Draft an intro email to Jane", "model": "anthropic:claude-sonnet-5-5", "attempt": 1 }`
+
+```text
+data: {"type":"status","status":"retrieving","label":"Searching the profile"}
+
+data: {"type":"tool-start","toolCallId":"t1","name":"search_profile","label":"Searching the profile","input":{"query":"current role"}}
+
+data: {"type":"tool-end","toolCallId":"t1","status":"ok","output":{"matches":2}}
+
+data: {"type":"retrieval","toolCallId":"t1","references":[{"sourceId":"src_7f3a","snippet":"Senior front-end engineer at Acme","score":0.82}]}
+
+data: {"type":"status","status":"writing"}
+
+data: {"type":"text-delta","delta":"Jane leads Acme's front-end team [1]. Here is a draft."}
+
+data: {"type":"citation","citation":{"sourceId":"src_7f3a","title":"Jane Doe – LinkedIn","marker":1}}
+
+data: {"type":"approval-request","approvalId":"apr_1","title":"Send outreach email","action":"send_email","severity":"warning","parameters":[{"label":"to","value":"jane@example.com"},{"label":"subject","value":"Hello from ProfileLens"}]}
+
+data: {"type":"diagnostics","traceId":"tr_42","model":"anthropic:claude-sonnet-5-5","usage":{"inputTokens":1200,"outputTokens":300,"totalTokens":1500}}
+
+data: {"type":"done","awaiting":"approval"}
+
+```
+
+Decision request: the same body, plus `"approval": { "approvalId": "apr_1", "decision": "approve" }` and `"attempt": 2`.
+
+```text
+data: {"type":"tool-start","toolCallId":"t2","name":"send_email","label":"Sending the email","input":{"to":"jane@example.com"}}
+
+data: {"type":"tool-end","toolCallId":"t2","status":"ok","output":{"sent":true}}
+
+data: {"type":"text-delta","delta":" The email was sent."}
+
+data: {"type":"structured","block":{"kind":"key-value","title":"Sent","items":[{"label":"To","value":"jane@example.com"}]}}
 
 data: {"type":"done","finishReason":"stop"}
 

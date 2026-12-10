@@ -5,7 +5,7 @@ import { abortableDelay } from './abort';
 import { ChatApiError } from './errors';
 import { FETCH, HttpChatApi } from './http-chat-api';
 import { MockChatApi } from './mock-chat-api';
-import { ChatStreamEvent, IngestionStatus } from './protocol';
+import { ApprovalDecision, ChatStreamEvent, IngestionStatus, ModelList } from './protocol';
 
 /** What the chat asks for a reply. Implementations decide what of it reaches a backend. */
 export interface ReplyRequest {
@@ -17,6 +17,10 @@ export interface ReplyRequest {
   history: readonly Message[];
   /** 1 for a new question; increases with each regenerate or retry. */
   attempt: number;
+  /** The chosen model id; left out for the backend's default. */
+  model?: string;
+  /** The decision on the paused reply's approval request; the stream continues that reply. */
+  approval?: ApprovalDecision;
 }
 
 /**
@@ -50,6 +54,9 @@ export abstract class ChatApiService {
 
   /** Streams a reply. Ends after `done`; throws `ChatApiError` on failure. */
   abstract streamReply(request: ReplyRequest, signal: AbortSignal): AsyncIterable<ReplyEvent>;
+
+  /** The models the assistant offers, or `null` when they can't be loaded. Never throws. */
+  abstract listModels(signal: AbortSignal): Promise<ModelList | null>;
 }
 
 export const INGESTION_POLL_MS = 1000;

@@ -9,9 +9,10 @@ export type MessageRole = 'user' | 'assistant';
 /**
  * Lifecycle of a message. User messages are always `done`. An assistant reply starts `pending`
  * (no text yet), becomes `streaming` when text arrives, and ends `done`, `stopped` (cancelled by
- * the user or interrupted by a reload) or `error`.
+ * the user or interrupted by a reload) or `error`. A reply paused on an approval request is
+ * `awaiting-approval` until the user decides; the decision resumes the same reply.
  */
-export type MessageStatus = 'pending' | 'streaming' | 'done' | 'stopped' | 'error';
+export type MessageStatus = 'pending' | 'streaming' | 'done' | 'stopped' | 'error' | 'awaiting-approval';
 
 /**
  * A document attached in the browser. Its contents are never uploaded, parsed or stored.
@@ -65,6 +66,71 @@ export interface Citation {
   href?: string;
   title: string;
   description: string;
+  /** The `[n]` marker the reply text uses for this citation. */
+  marker?: number;
+}
+
+// --- Agent details of a reply (observable execution events only, never model reasoning) ---------
+
+export type ToolStepState = 'running' | 'done' | 'error' | 'stopped';
+
+/** One tool call of a reply. `input` and `output` are JSON values, or a cut-off JSON string. */
+export interface ToolStep {
+  id: string;
+  name: string;
+  label?: string;
+  state: ToolStepState;
+  input?: unknown;
+  output?: unknown;
+  /** Set when `input` or `output` was too long and is kept as a cut-off JSON string. */
+  inputTruncated?: boolean;
+  outputTruncated?: boolean;
+  errorText?: string;
+  /** Epoch milliseconds. */
+  startedAt: number;
+  endedAt?: number;
+}
+
+/** A passage the agent retrieved from one of the conversation's sources. */
+export interface Retrieval {
+  sourceId: string;
+  /** The source's label when the passage was retrieved. */
+  label: string;
+  snippet: string;
+  score?: number;
+  location?: string;
+}
+
+export type StructuredBlock =
+  | { kind: 'table'; title?: string; columns: string[]; rows: string[][] }
+  | { kind: 'key-value'; title?: string; items: { label: string; value: string }[] }
+  | { kind: 'json'; title?: string; data: unknown };
+
+export type ApprovalSeverity = 'info' | 'warning' | 'destructive';
+export type ApprovalDecisionValue = 'approve' | 'reject';
+
+/** An action the agent asked to take; `decision` is set once the user approves or rejects it. */
+export interface ApprovalRequest {
+  id: string;
+  title: string;
+  description?: string;
+  action?: string;
+  severity: ApprovalSeverity;
+  parameters: { label: string; value: string }[];
+  decision?: ApprovalDecisionValue;
+}
+
+/** How a reply was produced. Latencies are measured by the app; the rest is reported by the backend. */
+export interface Diagnostics {
+  traceId?: string;
+  model?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  /** Milliseconds from sending the request to the first text. */
+  firstTokenMs?: number;
+  /** Milliseconds from sending the request to the end of the stream. */
+  totalMs?: number;
 }
 
 export interface Message {
@@ -82,6 +148,17 @@ export interface Message {
   error?: string;
   /** Whether retrying a failed reply can help. A failed reply without it counts as retryable. */
   retryable?: boolean;
+  /** Tool calls of an assistant reply, in the order they started. */
+  steps?: readonly ToolStep[];
+  /** Passages the reply's agent retrieved. */
+  retrievals?: readonly Retrieval[];
+  /** Structured output (tables, key-value lists, JSON), in the order received. */
+  blocks?: readonly StructuredBlock[];
+  /** The approval request the reply paused on, with its decision once made. */
+  approval?: ApprovalRequest;
+  diagnostics?: Diagnostics;
+  /** The model id the reply was requested with; absent for the backend default. */
+  requestedModel?: string;
 }
 
 /** A conversation with its sources and thread. */
