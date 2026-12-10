@@ -1,0 +1,78 @@
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time. A newer run replaces a queued one; a running deployment is not cancelled.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Use the npm pinned in package.json
+        run: corepack enable npm && npm -v
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Unit tests
+        run: npx ng test --watch=false
+
+      - name: Build for /profile-lens/
+        run: npx ng build --base-href /profile-lens/
+
+      # The backend URL comes from a repository variable (not a secret: config.json is public).
+      # Unset or empty means mock mode. The committed public/config.json is not changed.
+      - name: Write config.json
+        env:
+          API_BASE_URL: ${{ vars.PROFILE_LENS_API_BASE_URL }}
+        run: |
+          node -e "require('fs').writeFileSync('dist/profile-lens/browser/config.json', JSON.stringify({ apiBaseUrl: (process.env.API_BASE_URL || '').trim() }, null, 2) + '\n')"
+          cat dist/profile-lens/browser/config.json
+
+      # Unknown paths under the site load the app instead of the GitHub Pages 404 page.
+      - name: Add 404.html fallback
+        run: cp dist/profile-lens/browser/index.html dist/profile-lens/browser/404.html
+
+      # Needs Settings > Pages > Source set to "GitHub Actions" once (see docs/setup.md).
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/profile-lens/browser
+
+  deploy:
+    name: Deploy
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
