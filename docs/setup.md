@@ -5,7 +5,7 @@ How to run ProfileLens locally, what CI checks, and how the GitHub Pages site is
 ## Prerequisites
 
 - **Node.js 22**, which CI also uses.
-- **npm.** The repository pins `npm@12` in `package.json`, but the npm that ships with Node 22 also works with the lockfile.
+- **npm 12.2.2**, pinned by `packageManager` in `package.json`. The lockfile is written by npm 12, and the npm 10 that ships with Node 22 rejects it in `npm ci`. Run `corepack enable npm` once to use the pinned version, as CI does.
 - **Git.** No global Angular CLI is needed, because the commands below use `npx ng`.
 
 ## Local development
@@ -28,16 +28,17 @@ By default the app runs in **mock mode**, with no backend needed. To use a local
 
 `.github/workflows/ci.yml` runs on every **pull request to `main`** and every **push to `main`**. It has one job, **Build and test**, on Ubuntu with Node 22 and a 15-minute timeout:
 
-1. `npm ci`
-2. `npx ng build` (production configuration, with bundle budgets enforced)
-3. `npx ng test --watch=false`
+1. `corepack enable npm`, so the pinned npm 12.2.2 is used
+2. `npm ci`
+3. `npx ng build` (production configuration, with bundle budgets enforced)
+4. `npx ng test --watch=false`
 
 The job has read-only repository access, and a newer push to the same branch cancels the run still in progress. The result shows as the **CI / Build and test** check on the pull request.
 
-**Reproduce it locally** by running the same three commands in order. If they pass locally but fail in CI, compare Node versions (`node -v`) first.
+**Reproduce it locally** by running the same commands in order. If they pass locally but fail in CI, compare `node -v` and `npm -v` first.
 
 **Reading a failure:**
-- **Install step fails:** `package.json` and `package-lock.json` are out of sync. Run `npm install` locally and commit the updated lockfile.
+- **Install step fails:** `package.json` and `package-lock.json` are out of sync, or the lockfile was written with a different npm version. Check that `npm -v` prints `12.2.2`, run `npm install` locally, and commit the updated lockfile.
 - **Build step fails:** a compile error or a bundle budget error. The log names the file, or the budget and its size.
 - **Test step fails:** the log lists the failing spec file and test name. Run `npx ng test --watch=false` locally to reproduce it.
 
@@ -48,7 +49,7 @@ The app is published at **https://sathishkottravel.github.io/profile-lens/**.
 `.github/workflows/deploy-pages.yml` runs on every **push to `main`**, which includes every merged pull request. It can also be started by hand from **Actions > Deploy to GitHub Pages > Run workflow**. Only one deployment runs at a time.
 
 **The Build job:**
-1. `npm ci`, then `npx ng test --watch=false`. A failing test stops the run, so nothing is published and the site keeps its previous version.
+1. `corepack enable npm`, `npm ci`, then `npx ng test --watch=false`. A failing test stops the run, so nothing is published and the site keeps its previous version.
 2. `npx ng build --base-href /profile-lens/`, so every asset and `config.json` load from the repository sub-path.
 3. It writes `dist/profile-lens/browser/config.json` from the `PROFILE_LENS_API_BASE_URL` repository variable. If the variable is unset or empty, it writes `""`, which means mock mode. The committed `public/config.json` is not changed.
 4. It copies `index.html` to `404.html`, so an unknown path under the site gets the app shell instead of GitHub's 404 page. The app has no catch-all route, so that page stays empty; open the site root instead.
