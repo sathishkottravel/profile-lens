@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { ChatApiService } from '../../infrastructure/chat-api/chat-api.service';
 import { ChatStore } from '../../state/chat-store';
 import { flush, ManualChatApi } from '../../testing/manual-chat-api';
+import { SAMPLE_PROFILES } from '../../utils/sample-profiles';
 import { ProfileSourceBar } from './profile-source-bar';
 
 function file(name: string, size = 1000): File {
@@ -137,5 +138,48 @@ describe('ProfileSourceBar', () => {
     store.addDocuments([file('jane-cv.pdf')]);
     await fixture.whenStable();
     expect(el.querySelector('[data-testid="documents-local-note"]')).toBeNull();
+  });
+
+  describe('Try a sample', () => {
+    const trigger = (el: HTMLElement) =>
+      el.querySelector<HTMLButtonElement>('[data-testid="sample-profiles-trigger"]');
+    // The menu renders in a CDK overlay attached to document.body.
+    const menuItems = () =>
+      Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid="sample-profiles-menu"] button'));
+
+    it('is offered on the welcome form only', async () => {
+      expect(trigger((await setup('prominent')).el)).not.toBeNull();
+
+      const compact = await setup('compact');
+      compact.el.querySelector<HTMLButtonElement>('button')!.click(); // "Add profile URL"
+      await compact.fixture.whenStable();
+      expect(compact.el.querySelector('input[type="url"]')).not.toBeNull();
+      expect(trigger(compact.el)).toBeNull();
+    });
+
+    it('lists every sample by name', async () => {
+      const { fixture, el } = await setup();
+      trigger(el)!.click();
+      await fixture.whenStable();
+
+      const names = menuItems().map((b) => b.querySelector('.font-medium')?.textContent?.trim());
+      expect(names).toEqual(SAMPLE_PROFILES.map((s) => s.name));
+    });
+
+    it('choosing a sample sets it as the profile URL and shows the chip', async () => {
+      const { fixture, el, store } = await setup();
+      trigger(el)!.click();
+      await fixture.whenStable();
+
+      menuItems()
+        .find((b) => b.textContent?.includes('Guido van Rossum'))!
+        .click();
+      await fixture.whenStable();
+
+      expect(store.profileUrl()).toBe('https://gvanrossum.github.io/');
+      expect(el.querySelector('[data-testid="profile-url-chip"]')?.textContent).toContain('gvanrossum.github.io');
+      expect(trigger(el)).toBeNull();
+      expect(menuItems()).toHaveLength(0);
+    });
   });
 });

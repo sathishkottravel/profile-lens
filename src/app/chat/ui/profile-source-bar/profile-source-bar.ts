@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
 import { NgIcon, provideIcons } from '@ng-icons/core';
 import {
+  lucideChevronDown,
   lucideCircleAlert,
   lucideGlobe,
   lucideLink,
@@ -11,9 +12,11 @@ import {
 import { Attachment as PkAttachment, PkAttachmentPreviewImports } from '@prompt-kit/attachment-preview';
 import { FILE_UPLOAD_STATE, PkFileUploadImports } from '@prompt-kit/file-upload';
 import { buttonVariants, HlmButton } from '@spartan-ng/helm/button';
+import { HlmDropdownMenuImports } from '@spartan-ng/helm/dropdown-menu';
 import { HlmInput } from '@spartan-ng/helm/input';
 import { ChatStore } from '../../state/chat-store';
 import { validateProfileUrl } from '../../utils/profile-url';
+import { SAMPLE_PROFILES } from '../../utils/sample-profiles';
 
 let nextId = 0;
 
@@ -24,9 +27,17 @@ let nextId = 0;
 @Component({
   selector: 'app-profile-source-bar',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [PkAttachmentPreviewImports, PkFileUploadImports, HlmButton, HlmInput, NgIcon],
+  imports: [PkAttachmentPreviewImports, PkFileUploadImports, HlmButton, HlmDropdownMenuImports, HlmInput, NgIcon],
   providers: [
-    provideIcons({ lucideCircleAlert, lucideGlobe, lucideLink, lucideLoaderCircle, lucidePaperclip, lucideX }),
+    provideIcons({
+      lucideChevronDown,
+      lucideCircleAlert,
+      lucideGlobe,
+      lucideLink,
+      lucideLoaderCircle,
+      lucidePaperclip,
+      lucideX,
+    }),
   ],
   host: { class: 'flex flex-col gap-2' },
   template: `
@@ -92,14 +103,14 @@ let nextId = 0;
     } @else if (variant() === 'prominent' || editing()) {
       <form class="flex flex-col gap-1.5" novalidate (submit)="save($event)">
         <label [for]="inputId" class="sr-only">Website or profile URL</label>
-        <div class="flex gap-2">
+        <div class="flex flex-wrap gap-2">
           <input
             hlmInput
             #urlInput
             type="url"
             inputmode="url"
             autocomplete="url"
-            class="min-w-0 flex-1"
+            class="min-w-48 flex-1"
             placeholder="Paste a website or profile URL"
             [id]="inputId"
             [value]="draft()"
@@ -109,6 +120,34 @@ let nextId = 0;
             (keydown.escape)="cancel()"
           />
           <button hlmBtn variant="secondary" type="submit">Add</button>
+          @if (variant() === 'prominent') {
+            <button
+              hlmBtn
+              variant="outline"
+              type="button"
+              data-testid="sample-profiles-trigger"
+              [hlmDropdownMenuTrigger]="samplesMenu"
+              align="end"
+            >
+              Try a sample
+              <ng-icon name="lucideChevronDown" aria-hidden="true" />
+            </button>
+            <ng-template #samplesMenu>
+              <hlm-dropdown-menu class="w-72" data-testid="sample-profiles-menu">
+                @for (sample of samples; track sample.url) {
+                  <button
+                    hlmDropdownMenuItem
+                    type="button"
+                    class="flex-col items-start gap-0.5"
+                    (triggered)="apply(sample.url)"
+                  >
+                    <span class="font-medium">{{ sample.name }}</span>
+                    <span class="text-muted-foreground text-xs">{{ sample.description }}</span>
+                  </button>
+                }
+              </hlm-dropdown-menu>
+            </ng-template>
+          }
           @if (variant() === 'prominent' && canAttach) {
             <pk-file-upload-trigger [class]="attachClass">
               <ng-icon name="lucidePaperclip" aria-hidden="true" />
@@ -164,6 +203,7 @@ export class ProfileSourceBar {
       ({ id, name, size, mimeType }): PkAttachment => ({ id, name, size, mimeType, type: 'file' }),
     ),
   );
+  protected readonly samples = SAMPLE_PROFILES;
   protected readonly draft = signal('');
   protected readonly error = signal<string | null>(null);
   protected readonly editing = signal(false);
@@ -183,7 +223,12 @@ export class ProfileSourceBar {
 
   protected save(event: Event): void {
     event.preventDefault();
-    const result = validateProfileUrl(this.draft());
+    this.apply(this.draft());
+  }
+
+  /** Validates `value` and, if valid, sets it as the profile URL: shared by Add and the sample menu. */
+  protected apply(value: string): void {
+    const result = validateProfileUrl(value);
     if (!result.ok) {
       this.error.set(result.error);
       return;
