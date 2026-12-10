@@ -15,7 +15,7 @@ import { ChatSidebar } from './ui/chat-sidebar/chat-sidebar';
 import { ChatThread } from './ui/chat-thread/chat-thread';
 import { ChatWelcome } from './ui/chat-welcome/chat-welcome';
 import { ProfileSourceBar } from './ui/profile-source-bar/profile-source-bar';
-import { ChatStore } from './state/chat-store';
+import { AWAITING_APPROVAL_HINT, ChatStore } from './state/chat-store';
 import { ThemeStore } from './state/theme-store';
 import { DOCUMENT_ACCEPT } from './utils/document-rules';
 
@@ -49,6 +49,7 @@ export class Chat {
   protected readonly store = inject(ChatStore);
   protected readonly accept = DOCUMENT_ACCEPT;
   protected readonly draft = signal('');
+  protected readonly awaitingApprovalHint = AWAITING_APPROVAL_HINT;
 
   constructor() {
     // Instantiating the service applies the saved or system theme.

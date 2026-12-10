@@ -256,7 +256,11 @@ describe('ChatStore with an assistant backend', () => {
       api.end();
       await flush();
       expect(store.activity()).toBeNull();
-      expect(JSON.stringify(JSON.parse(storage.getItem(CHAT_HISTORY_KEY)!))).not.toContain('Thinking');
+      // The live status is never saved; the tool calls are, as the reply's steps.
+      const saved = storage.getItem(CHAT_HISTORY_KEY)!;
+      expect(saved).not.toContain('"phase"');
+      expect(saved).not.toContain('Thinking…');
+      expect(lastReply().steps?.map((s) => s.id)).toEqual(['t1', 't2', 't3']);
     });
 
     it('clears activity when a reply fails or is stopped', async () => {

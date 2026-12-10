@@ -2,9 +2,10 @@ import { computed, inject, Injectable, OnDestroy, signal } from '@angular/core';
 import { createMockConversations } from '../data/mock-conversations';
 import { ChatApiService, waitForIngestion } from '../infrastructure/chat-api/chat-api.service';
 import { ChatApiError, ChatErrorCode, toChatApiError } from '../infrastructure/chat-api/errors';
+import { AgentPhase, ApprovalDecision } from '../infrastructure/chat-api/protocol';
 import { ChatHistoryStorage } from '../infrastructure/chat-history-storage';
 import {
-  Citation,
+  ApprovalDecisionValue,
   Conversation,
   documentsOf,
   IngestionProgress,
@@ -15,8 +16,9 @@ import {
   SourceIngestion,
   UrlSource,
 } from '../models/chat.models';
-import { toCitation } from '../utils/citations';
 import { checkDocuments, DocumentCheck } from '../utils/document-rules';
+import { ModelStore } from './model-store';
+import { applyEvent, initialState, liveStatus, ReplyState, stopRunningSteps } from './reply-reducer';
 
 const TITLE_MAX = 48;
 /** While a reply streams, history is saved at most this often. */
@@ -61,6 +63,13 @@ function activityText(label: string): string {
 
 const isUrl = (s: ProfileSource): s is UrlSource => s.kind === 'url';
 
+/** Sets the given latencies on a reply's diagnostics; undefined values are left out. */
+function withLatency(reply: Message, latency: { firstTokenMs?: number; totalMs?: number }): Message {
+  const known = Object.entries(latency).filter(([, v]) => v !== undefined);
+  if (!known.length) return reply;
+  return { ...reply, diagnostics: { ...reply.diagnostics, ...Object.fromEntries(known) } };
+}
+
 /** Resolves when `signal` aborts. */
 function aborted(signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -78,6 +87,22 @@ export interface ReplyActivity {
   text: string;
 }
 
+/** The execution phase of the reply being generated, with an optional label. Never saved. */
+export interface ReplyLiveStatus {
+  replyId: string;
+  phase: AgentPhase;
+  label?: string;
+}
+
+/** Continuing a reply that paused on an approval request, with the user's decision. */
+interface Resume {
+  replyId: string;
+  approval: ApprovalDecision;
+}
+
+/** Shown near the composer while the latest reply waits for a decision. */
+export const AWAITING_APPROVAL_HINT = 'Approve or reject the pending request before asking something else.';
+
 /**
  * Application state for the chat feature: conversation history (saved in the browser), the open
  * conversation (or an unsaved draft when `activeId` is null), its profile sources and their
@@ -87,12 +112,13 @@ export interface ReplyActivity {
 export class ChatStore implements OnDestroy {
   private readonly api = inject(ChatApiService);
   private readonly history = inject(ChatHistoryStorage);
+  private readonly models = inject(ModelStore);
 
   private readonly _conversations = signal<Conversation[]>(this.restore());
   private readonly _activeId = signal<string | null>(null);
   private readonly _draftSources = signal<readonly ProfileSource[]>(NO_SOURCES);
   private readonly _generatingId = signal<string | null>(null);
-  private readonly _activity = signal<ReplyActivity | null>(null);
+  private readonly _live = signal<ReplyLiveStatus | null>(null);
   private readonly _notices = signal<readonly string[]>([]);
   private controller: AbortController | null = null;
   /** Attempts per user message id, so the assistant knows a regenerate or retry from a first try. */
@@ -101,6 +127,10 @@ export class ChatStore implements OnDestroy {
   private readonly ingestions = new Map<string, { controller: AbortController; done: Promise<void> }>();
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private saveFailed = false;
+  /** When the current reply's request was sent (`performance.now()`), for its latency. */
+  private requestStart: number | null = null;
+  /** Each decided reply as it was when the decision was made, so a retry starts from there. */
+  private readonly beforeDecision = new Map<string, Message>();
 
   /** `mock` when no backend is configured. */
   readonly mode = this.api.mode;
@@ -140,8 +170,13 @@ export class ChatStore implements OnDestroy {
     if (last.status === 'streaming') return 'streaming';
     return 'idle';
   });
-  /** What the assistant is doing for the reply being generated, if anything. */
-  readonly activity = this._activity.asReadonly();
+  /** The execution status of the reply being generated, if any. */
+  readonly liveStatus = this._live.asReadonly();
+  /** What the assistant is doing for the reply being generated, when it has a label. */
+  readonly activity = computed<ReplyActivity | null>(() => {
+    const live = this._live();
+    return live?.label ? { replyId: live.replyId, text: activityText(live.label) } : null;
+  });
   private readonly lastReply = computed(() => {
     const last = this.messages().at(-1);
     return last?.role === 'assistant' ? last : null;
@@ -155,6 +190,11 @@ export class ChatStore implements OnDestroy {
   readonly retryableId = computed(() => {
     const reply = this.lastReply();
     return reply?.status === 'error' && reply.retryable !== false ? reply.id : null;
+  });
+  /** The latest reply, if it is paused on an approval request without a decision. */
+  readonly awaitingApprovalId = computed(() => {
+    const reply = this.lastReply();
+    return reply?.status === 'awaiting-approval' && reply.approval && !reply.approval.decision ? reply.id : null;
   });
   readonly lastError = computed(() => {
     const reply = this.lastReply();
@@ -194,12 +234,24 @@ export class ChatStore implements OnDestroy {
     this.write((list) => list.filter((c) => c.id !== id));
   }
 
+  /**
+   * Deletes every conversation: stops any reply in progress, saves an empty history (so the sample
+   * history is not brought back) and shows the welcome screen.
+   */
+  clearAll(): void {
+    this.newChat();
+    for (const conversation of this._conversations()) this.stopIngesting(conversation.sources);
+    this.attempts.clear();
+    this.beforeDecision.clear();
+    this.write(() => []);
+  }
+
   // --- messages ------------------------------------------------------------------------------
 
   /** Sends a user message and starts a reply. Returns false when nothing was sent. */
   send(text: string): boolean {
     const question = text.trim();
-    if (!question || this.isGenerating()) return false;
+    if (!question || this.isGenerating() || this.awaitingApprovalId()) return false;
 
     let id = this._activeId();
     if (id === null) {
@@ -238,8 +290,12 @@ export class ChatStore implements OnDestroy {
     this.controller?.abort();
     this.controller = null;
     this._generatingId.set(null);
-    this._activity.set(null);
-    this.updateMessage(messageId, (m) => ({ ...m, status: 'stopped' }));
+    this._live.set(null);
+    const totalMs = this.elapsed();
+    this.updateMessage(messageId, (m) => ({
+      ...withLatency(stopRunningSteps(m, Date.now()), { totalMs }),
+      status: 'stopped',
+    }));
     this.saveNow();
   }
 
@@ -253,9 +309,34 @@ export class ChatStore implements OnDestroy {
     this.rerun(this.regenerableId());
   }
 
-  /** Replaces the latest failed reply with a new one to the same question. */
+  /**
+   * Replaces the latest failed reply with a new one to the same question. A reply that failed
+   * after an approval decision instead resends that decision.
+   */
   retry(): void {
-    this.rerun(this.retryableId());
+    const replyId = this.retryableId();
+    const reply = this.messages().find((m) => m.id === replyId);
+    const decision = reply?.approval?.decision;
+    if (reply && decision) {
+      const base = this.beforeDecision.get(reply.id);
+      if (base) this.updateMessage(reply.id, () => base);
+      this.resume(reply.id, decision);
+    } else {
+      this.rerun(replyId);
+    }
+  }
+
+  /**
+   * Approves or rejects the action the latest reply paused on. The decision is recorded at once
+   * (so a second one is refused) and sent to the assistant, whose answer continues the same reply.
+   * Returns false when nothing was sent.
+   */
+  decide(replyId: string, decision: ApprovalDecisionValue): boolean {
+    if (replyId !== this.awaitingApprovalId() || this.isGenerating()) return false;
+    this.updateMessage(replyId, (m) => ({ ...m, approval: { ...m.approval!, decision } }));
+    const decided = this.messages().find((m) => m.id === replyId);
+    if (decided) this.beforeDecision.set(replyId, decided);
+    return this.resume(replyId, decision);
   }
 
   // --- sources -------------------------------------------------------------------------------
@@ -423,29 +504,62 @@ export class ChatStore implements OnDestroy {
     void this.generate(id, question, attempt);
   }
 
-  private async generate(conversationId: string, question: Message, attempt: number): Promise<void> {
+  /** Sends a decision on a paused reply, continuing that reply. */
+  private resume(replyId: string, decision: ApprovalDecisionValue): boolean {
+    const id = this._activeId();
+    const messages = this.messages();
+    const index = messages.findIndex((m) => m.id === replyId);
+    const approvalId = messages[index]?.approval?.id;
+    const question = messages
+      .slice(0, Math.max(index, 0))
+      .reverse()
+      .find((m) => m.role === 'user');
+    if (!id || index < 0 || !approvalId || !question || this.isGenerating()) return false;
+    const attempt = (this.attempts.get(question.id) ?? 1) + 1;
+    this.attempts.set(question.id, attempt);
+    void this.generate(id, question, attempt, { replyId, approval: { approvalId, decision } });
+    return true;
+  }
+
+  /**
+   * Streams a reply to `question`: a new one, or (with `resume`) the continuation of a reply that
+   * paused on an approval request. Events go through the reply reducer; the live status, latency,
+   * tool steps and the other agent details are kept up to date as they arrive.
+   */
+  private async generate(conversationId: string, question: Message, attempt: number, resume?: Resume): Promise<void> {
     const conversation = this._conversations().find((c) => c.id === conversationId);
     if (!conversation) return;
 
-    const reply: Message = {
-      id: newId('msg'),
-      role: 'assistant',
-      content: '',
-      status: 'pending',
-      createdAt: new Date(),
-    };
-    const history = conversation.messages.filter((m) => m.id !== question.id);
+    let reply: Message;
+    if (resume) {
+      const paused = conversation.messages.find((m) => m.id === resume.replyId);
+      if (!paused) return;
+      const { error: _error, retryable: _retryable, ...rest } = paused;
+      reply = { ...rest, status: paused.content ? 'streaming' : 'pending' };
+    } else {
+      const model = this.models.requestModel();
+      reply = {
+        id: newId('msg'),
+        role: 'assistant',
+        content: '',
+        status: 'pending',
+        createdAt: new Date(),
+        ...(model ? { requestedModel: model } : {}),
+      };
+    }
+    // The model a reply was requested with also serves its continuation.
+    const model = reply.requestedModel;
+    const history = conversation.messages.filter((m) => m.id !== question.id && m.id !== reply.id);
     const controller = new AbortController();
     const { signal } = controller;
     this.controller = controller;
+    this.requestStart = null;
     this._generatingId.set(reply.id);
-    this.patch(conversationId, (c) => ({ ...c, updatedAt: new Date(), messages: [...c.messages, reply] }));
+    if (resume) this.updateMessage(reply.id, () => reply);
+    else this.patch(conversationId, (c) => ({ ...c, updatedAt: new Date(), messages: [...c.messages, reply] }));
 
-    const tools = new Map<string, string>();
-    const showActivity = () => {
-      const label = [...tools.values()].at(-1);
-      this._activity.set(label ? { replyId: reply.id, text: activityText(label) } : null);
-    };
+    let state: ReplyState = initialState(reply);
+    const publish = () => this._live.set({ replyId: reply.id, ...liveStatus(state) });
     let sources = conversation.sources;
     const url = sources.find(isUrl);
 
@@ -453,46 +567,49 @@ export class ChatStore implements OnDestroy {
       if (url) {
         let read = this.readUrl(url.id);
         if (!read) {
-          this._activity.set({ replyId: reply.id, text: readingLabel(url.url) });
+          this._live.set({ replyId: reply.id, phase: 'retrieving', label: readingLabel(url.url) });
           read = await this.ensureRead(url, signal);
           if (signal.aborted) return;
-          this._activity.set(null);
         }
         const latest = read;
         sources = sources.map((s) => (s.id === latest.id ? latest : s));
       }
+      publish();
 
-      const citations: Citation[] = [];
+      this.requestStart = performance.now();
+      let awaiting = false;
       const events = this.api.streamReply(
-        { conversationId, question: question.content, sources, history, attempt },
+        {
+          conversationId,
+          question: question.content,
+          sources,
+          history,
+          attempt,
+          ...(model ? { model } : {}),
+          ...(resume ? { approval: resume.approval } : {}),
+        },
         signal,
       );
       for await (const event of events) {
         if (signal.aborted) break;
-        switch (event.type) {
-          case 'text-delta':
-            this.updateMessage(reply.id, (m) => ({ ...m, status: 'streaming', content: m.content + event.delta }));
-            break;
-          case 'citation': {
-            if (citations.some((c) => c.sourceId === event.citation.sourceId)) break;
-            const citation = toCitation(event.citation, sources, `${reply.id}-cite-${citations.length}`);
-            if (citation) citations.push(citation);
-            break;
-          }
-          case 'tool-start':
-            tools.set(event.toolCallId, event.label ?? `Using ${event.name}`);
-            showActivity();
-            break;
-          case 'tool-end':
-            tools.delete(event.toolCallId);
-            showActivity();
-            break;
-          case 'done':
-            break;
+        if (event.type === 'done') {
+          awaiting = event.awaiting === 'approval';
+          break;
         }
+        const firstText = event.type === 'text-delta' && state.reply.diagnostics?.firstTokenMs === undefined;
+        state = applyEvent(state, event, { sources, now: Date.now() });
+        if (firstText) state = { ...state, reply: withLatency(state.reply, { firstTokenMs: this.elapsed() }) };
+        const next = state.reply;
+        this.updateMessage(reply.id, () => next);
+        publish();
       }
       if (!signal.aborted) {
-        this.finish(reply.id, (m) => ({ ...m, status: 'done', ...(citations.length ? { citations } : {}) }));
+        const paused = awaiting && !!state.reply.approval && !state.reply.approval.decision;
+        const totalMs = this.elapsed();
+        this.finish(reply.id, (m) => ({
+          ...withLatency(stopRunningSteps(m, Date.now()), { totalMs }),
+          status: paused ? 'awaiting-approval' : 'done',
+        }));
       }
     } catch (error) {
       if (signal.aborted) return;
@@ -501,8 +618,9 @@ export class ChatStore implements OnDestroy {
       if (failure.code === 'source_unavailable' && url) {
         this.setIngestion(url.id, { backend: this.api.backendId, status: 'failed' });
       }
+      const totalMs = this.elapsed();
       this.finish(reply.id, (m) => ({
-        ...m,
+        ...withLatency(stopRunningSteps(m, Date.now()), { totalMs }),
         status: 'error',
         error: REPLY_ERROR_MESSAGES[failure.code],
         retryable: failure.retryable,
@@ -511,11 +629,17 @@ export class ChatStore implements OnDestroy {
     // When aborted, cancel() has already marked the reply as stopped.
   }
 
+  /** Milliseconds since the current reply's request was sent, if it was. */
+  private elapsed(): number | undefined {
+    return this.requestStart === null ? undefined : Math.round(performance.now() - this.requestStart);
+  }
+
   private finish(replyId: string, fn: (m: Message) => Message): void {
     this.updateMessage(replyId, fn);
     this._generatingId.set(null);
-    this._activity.set(null);
+    this._live.set(null);
     this.controller = null;
+    this.requestStart = null;
     this.saveNow();
   }
 

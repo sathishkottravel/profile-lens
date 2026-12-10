@@ -1,9 +1,21 @@
+import {
+  approvalContinuation,
+  approvalDraft,
+  citationEvents,
+  diagnosticsEvent,
+  openingEvents,
+  SIMULATE_APPROVAL,
+  SIMULATE_TABLE,
+  SIMULATE_TOOL_ERROR,
+  structuredEvents,
+  withMarker,
+} from '../../data/mock-agent';
 import { MOCK_REPLIES, ReplyTopic, TOPIC_KEYWORDS } from '../../data/mock-replies';
-import { describeSources, displayUrl, hasSources, MOCK_BACKEND, ProfileSource } from '../../models/chat.models';
+import { describeSources, hasSources, MOCK_BACKEND, ProfileSource } from '../../models/chat.models';
 import { abortError } from './abort';
 import type { ChatApiService, ReplyEvent, ReplyRequest } from './chat-api.service';
 import { ChatApiError } from './errors';
-import { IngestionStatus } from './protocol';
+import { IngestionStatus, ModelList } from './protocol';
 
 /** Questions containing this phrase fail on their first attempt, to demo the error state. */
 export const SIMULATED_ERROR = /simulate error/i;
@@ -19,17 +31,26 @@ export function chunkText(text: string): string[] {
   return text.match(/\S+\s*|\s+/g) ?? [];
 }
 
-/** Canned reply for a request: profile-aware Markdown, or a request for a source. */
+/** Canned reply for a request: profile-aware Markdown citing `[1]`, or a request for a source. */
 export function mockReply(question: string, sources: readonly ProfileSource[]): string {
   if (!hasSources(sources)) return MOCK_REPLIES['no-source'];
   const label = describeSources(sources) ?? 'the profile';
-  return MOCK_REPLIES[pickTopic(question)].replaceAll('{{source}}', label);
+  return withMarker(MOCK_REPLIES[pickTopic(question)].replaceAll('{{source}}', label));
 }
+
+/** The models mock mode offers; `mock:fast` is the default. */
+export const MOCK_MODELS: ModelList = {
+  default: 'mock:fast',
+  models: [
+    { id: 'mock:fast', default: true },
+    { id: 'mock:smart', default: false },
+    { id: 'mock:echo', default: false },
+  ],
+};
 
 /** URLs that already failed once, so their retry succeeds. */
 const failedOnce = new Set<string>();
 let nextSource = 0;
-let nextTool = 0;
 
 /**
  * Mock mode: simulates ingestion and streams canned, profile-aware replies as protocol events,
@@ -65,34 +86,57 @@ export class MockChatApi implements ChatApiService {
     return this.statuses.get(sourceId) ?? { sourceId, status: 'ready' };
   }
 
+  /**
+   * Streams a canned reply as agent events: status, a tool call, retrieved passages, the text
+   * (citing `[1]`), citations, diagnostics and done. Trigger phrases in the question exercise an
+   * approval pause (`simulate-approval`), a failing tool (`simulate-tool-error`), structured
+   * blocks (`simulate-table`) and a failure part-way (`simulate error`).
+   */
   async *streamReply(request: ReplyRequest, signal: AbortSignal): AsyncIterable<ReplyEvent> {
     const { question, sources, attempt } = request;
-    const chunks = chunkText(mockReply(question, sources));
+
+    // The decision on a paused reply: act on it (or not) and continue that reply.
+    if (request.approval) {
+      const { before, text } = approvalContinuation(request.approval.decision);
+      await this.delay(this.firstChunkDelayMs, signal);
+      if (signal.aborted) return;
+      yield* before;
+      for (const delta of chunkText(text)) {
+        await this.delay(this.chunkDelayMs, signal);
+        if (signal.aborted) return;
+        yield { type: 'text-delta', delta };
+      }
+      yield diagnosticsEvent(request, text);
+      yield { type: 'done', finishReason: 'stop' };
+      return;
+    }
+
+    const asksApproval = SIMULATE_APPROVAL.test(question);
+    const draft = asksApproval ? approvalDraft(sources) : null;
+    const text = draft ? draft.text : mockReply(question, sources);
+    const chunks = chunkText(text);
     const failAt =
       attempt === 1 && SIMULATED_ERROR.test(question) ? Math.max(1, Math.floor(chunks.length * 0.4)) : -1;
 
-    const toolCallId = `mock-tool-${nextTool++}`;
     const reading = hasSources(sources);
-    if (reading) {
-      yield { type: 'tool-start', toolCallId, name: 'read_profile', label: `Reading ${describeSources(sources)}` };
-    }
+    const opening = reading ? openingEvents(sources, question, SIMULATE_TOOL_ERROR.test(question)) : null;
+    if (opening) yield* opening.start;
     for (const [i, delta] of chunks.entries()) {
       if (i === failAt) throw new ChatApiError('internal', true, 'Simulated assistant failure');
       await this.delay(i === 0 ? this.firstChunkDelayMs : this.chunkDelayMs, signal);
       if (signal.aborted) return;
-      if (i === 0 && reading) yield { type: 'tool-end', toolCallId, status: 'ok' };
+      if (i === 0 && opening) yield* opening.end;
       yield { type: 'text-delta', delta };
     }
-    for (const source of sources) {
-      yield {
-        type: 'citation',
-        citation:
-          source.kind === 'url'
-            ? { sourceId: source.id, title: displayUrl(source.url), url: source.url }
-            : { sourceId: source.id, title: source.attachment.name },
-      };
-    }
-    yield { type: 'done', finishReason: 'stop' };
+    yield* citationEvents(sources);
+    if (SIMULATE_TABLE.test(question)) yield* structuredEvents();
+    if (draft) yield draft.request;
+    yield diagnosticsEvent(request, text);
+    yield draft ? { type: 'done', awaiting: 'approval' } : { type: 'done', finishReason: 'stop' };
+  }
+
+  async listModels(): Promise<ModelList | null> {
+    return structuredClone(MOCK_MODELS);
   }
 
   /** Waits, ending early (without throwing) when aborted. */

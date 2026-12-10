@@ -53,32 +53,36 @@ describe('MockChatApi', () => {
     const run = collect(new MockChatApi(25, 400).streamReply(req('What are their key skills?'), signal()), events);
 
     await vi.advanceTimersByTimeAsync(0);
-    expect(events).toEqual([expect.objectContaining({ type: 'tool-start', label: 'Reading example.com/jane' })]);
+    expect(events).toEqual([
+      { type: 'status', status: 'retrieving', label: 'Searching example.com/jane' },
+      expect.objectContaining({ type: 'tool-start', name: 'search_profile', label: 'Reading example.com/jane', input: expect.any(Object) }),
+    ]);
     await vi.advanceTimersByTimeAsync(399);
-    expect(events).toHaveLength(1);
+    expect(events).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(1);
-    expect(events.map((e) => e.type)).toEqual(['tool-start', 'tool-end', 'text-delta']);
+    expect(events.map((e) => e.type)).toEqual(['status', 'tool-start', 'tool-end', 'retrieval', 'status', 'text-delta']);
     await vi.runAllTimersAsync();
     await run;
 
     expect(textOf(events)).toContain('example.com/jane');
     expect(textOf(events)).toContain('| Area | Skills | Level |');
+    expect(events.at(-2)).toMatchObject({ type: 'diagnostics', traceId: expect.stringMatching(/^mock-tr-/) });
     expect(events.at(-1)).toEqual({ type: 'done', finishReason: 'stop' });
   });
 
   it('cites each source by its own id after the text', async () => {
     const events = await collect(new MockChatApi(0, 0).streamReply(req('skills', [janeUrl, janeCv]), signal()));
     expect(citationsOf(events)).toEqual([
-      { sourceId: 's-url', title: 'example.com/jane', url: 'https://example.com/jane' },
+      { sourceId: 's-url', title: 'example.com/jane', url: 'https://example.com/jane', marker: 1 },
       { sourceId: 's-cv', title: 'jane-cv.pdf' },
     ]);
-    expect(events.at(-2)?.type).toBe('citation');
+    expect(events.at(-3)?.type).toBe('citation');
   });
 
   it('asks for a source, with no activity or citations, when none is set', async () => {
     expect(mockReply('skills', NO_SOURCES)).toBe(MOCK_REPLIES['no-source']);
     const events = await collect(new MockChatApi(0, 0).streamReply(req('skills', NO_SOURCES), signal()));
-    expect(typesOf(events)).toEqual(['text-delta', 'done']);
+    expect(typesOf(events)).toEqual(['text-delta', 'diagnostics', 'done']);
   });
 
   it('fails part-way with a retryable error on the first "simulate error" attempt, then succeeds', async () => {
@@ -152,5 +156,80 @@ describe('MockChatApi', () => {
     expect(xhrSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
     xhrSpy.mockRestore();
+  });
+
+  describe('agent events', () => {
+    const run = (question: string, extra: Partial<ReplyRequest> = {}) =>
+      collect(new MockChatApi(0, 0).streamReply({ ...req(question), ...extra }, signal()));
+
+    it('emits a tool call with input and output, two retrieved passages, a [1] marker and diagnostics', async () => {
+      const events = await run('What are their key skills?', { model: 'mock:smart' });
+      const start = events.find((e) => e.type === 'tool-start');
+      const end = events.find((e) => e.type === 'tool-end');
+      expect(start).toMatchObject({ input: { query: 'What are their key skills?' } });
+      expect(end).toMatchObject({ status: 'ok', output: { matches: 2 } });
+      const retrieval = events.find((e) => e.type === 'retrieval');
+      expect(retrieval).toMatchObject({ references: [{ sourceId: 's-url' }, { sourceId: 's-url' }] });
+      expect(textOf(events)).toContain('[1]');
+      expect(citationsOf(events)[0].marker).toBe(1);
+      const diagnostics = events.find((e) => e.type === 'diagnostics');
+      expect(diagnostics).toMatchObject({ model: 'mock:smart', usage: { inputTokens: expect.any(Number), outputTokens: expect.any(Number) } });
+    });
+
+    it('defaults the diagnostics model to mock:fast', async () => {
+      const events = await run('hi');
+      expect(events.find((e) => e.type === 'diagnostics')).toMatchObject({ model: 'mock:fast' });
+    });
+
+    it('simulate-approval pauses on an approval request, then continues per decision', async () => {
+      const paused = await run('Draft an intro email simulate-approval');
+      const request = paused.find((e) => e.type === 'approval-request');
+      expect(request).toMatchObject({ request: { title: 'Send outreach email', parameters: expect.any(Array) } });
+      expect(paused.at(-1)).toEqual({ type: 'done', awaiting: 'approval' });
+
+      const approvalId = request?.type === 'approval-request' ? request.request.approvalId : '';
+      const approved = await run('Draft an intro email simulate-approval', { approval: { approvalId, decision: 'approve' }, attempt: 2 });
+      expect(approved.find((e) => e.type === 'tool-start')).toMatchObject({ name: 'send_email' });
+      expect(textOf(approved)).toContain('email was sent');
+      expect(approved.at(-1)).toEqual({ type: 'done', finishReason: 'stop' });
+
+      const rejected = await run('Draft an intro email simulate-approval', { approval: { approvalId, decision: 'reject' }, attempt: 2 });
+      expect(rejected.some((e) => e.type === 'tool-start')).toBe(false);
+      expect(textOf(rejected)).toContain("won't send it");
+    });
+
+    it('simulate-tool-error reports a failed tool, then still answers', async () => {
+      const events = await run('What are their skills? SIMULATE-TOOL-ERROR');
+      expect(events.find((e) => e.type === 'tool-end')).toMatchObject({ status: 'error', errorText: expect.stringContaining('not reachable') });
+      expect(events.some((e) => e.type === 'retrieval')).toBe(false);
+      expect(textOf(events).length).toBeGreaterThan(20);
+      expect(events.at(-1)).toEqual({ type: 'done', finishReason: 'stop' });
+    });
+
+    it('simulate-table adds a table, a key-value list and a JSON block', async () => {
+      const events = await run('Compare their roles simulate-table');
+      const kinds = events.flatMap((e) => (e.type === 'structured' ? [e.block.kind] : []));
+      expect(kinds).toEqual(['table', 'key-value', 'json']);
+    });
+
+    it('lists the three mock models, mock:fast by default', async () => {
+      expect(await new MockChatApi().listModels()).toEqual({
+        default: 'mock:fast',
+        models: [
+          { id: 'mock:fast', default: true },
+          { id: 'mock:smart', default: false },
+          { id: 'mock:echo', default: false },
+        ],
+      });
+    });
+
+    it('makes no network calls on any path', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network'));
+      for (const q of ['x simulate-approval', 'x simulate-tool-error', 'x simulate-table']) await run(q);
+      await run('x', { approval: { approvalId: 'a', decision: 'approve' } });
+      await new MockChatApi().listModels();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      fetchSpy.mockRestore();
+    });
   });
 });

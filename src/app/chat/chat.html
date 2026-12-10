@@ -35,12 +35,19 @@
           </div>
         }
 
+        @if (store.awaitingApprovalId()) {
+          <p id="approval-hint" class="text-muted-foreground text-center text-xs" role="status" data-testid="approval-hint">
+            {{ awaitingApprovalHint }}
+          </p>
+        }
         <pk-composer
           class="bg-background rounded-3xl border"
           placeholder="Ask about this person…"
           label="Ask a question about the person"
           [(value)]="draft"
           [busy]="store.isGenerating()"
+          [sendBlocked]="!!store.awaitingApprovalId()"
+          [describedBy]="store.awaitingApprovalId() ? 'approval-hint' : ''"
           [attachable]="true"
           [accept]="accept"
           (submitted)="send($event)"

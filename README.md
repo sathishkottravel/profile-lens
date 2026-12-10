@@ -1,6 +1,36 @@
 # ProfileLens
 
-This project was generated using [Angular CLI](https://github.com/angular/angular-cli) version 22.3.0.
+ProfileLens is a chat app for asking questions about a person, based on their website or profile URL. CVs can be attached as well; they never leave the browser. Replies stream in with citations, and the app shows what the agent observably does: tool calls, retrieved passages, approvals for actions, structured blocks and per-reply diagnostics. It runs on its own in mock mode, or against a backend such as agent-api.
+
+Built with Angular 22.3, [Spartan UI](https://www.spartan.ng/) and ngx-prompt-kit components.
+
+## Documentation
+
+- [Chat UI components](docs/chat-components.md): labeled screenshots of every screen and state, and the component behind each part.
+- [Backend protocol](docs/backend-protocol.md): the HTTP and Server-Sent Events contract a backend implements, including the optional agent events.
+
+### Mock mode or a backend
+
+The app reads `public/config.json` at startup:
+
+```json
+{ "apiBaseUrl": "http://localhost:8080" }
+```
+
+- With a valid `apiBaseUrl`, the app talks to that backend.
+- With an empty, missing or invalid value, the app runs in **mock mode**: replies are simulated in the browser and no network requests are made.
+- Never put secrets in `config.json`; it is a public file. LLM keys stay on the backend.
+
+In mock mode, these phrases in a question trigger the other paths:
+
+| Phrase | What happens |
+|--------|--------------|
+| `simulate error` | The reply fails part-way, and Retry succeeds |
+| `simulate-approval` | The reply pauses for Approve or Reject, then continues |
+| `simulate-tool-error` | A tool call fails, and the reply still finishes |
+| `simulate-table` | The reply adds a table, a key-value list and a JSON block |
+
+A profile URL containing `simulate-ingest-error` fails to be read the first time.
 
 ## Development server
 

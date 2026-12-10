@@ -103,14 +103,14 @@ describe('ChatThread', () => {
   it('shows a "Thinking…" status until the first text arrives', async () => {
     assistant = new ManualChatApi();
     const { fixture, el } = await setup('q');
-    const thinking = el.querySelector('[data-testid="thinking"]')!;
+    const thinking = el.querySelector('[data-testid="agent-status"][data-phase="thinking"]')!;
     expect(thinking.textContent).toContain('Thinking…');
     expect(thinking.getAttribute('role')).toBe('status');
 
     assistant.push('First words');
     await flush();
     await fixture.whenStable();
-    expect(el.querySelector('[data-testid="thinking"]')).toBeNull();
+    expect(el.querySelector('[data-testid="agent-status"][data-phase="thinking"]')).toBeNull();
     expect(el.querySelector('[data-testid="assistant-turn"]')?.textContent).toContain('First words');
   });
 
@@ -151,7 +151,7 @@ describe('ChatThread', () => {
     expect(assistant.requests.map((r) => r.attempt)).toEqual([1, 2]);
     expect(store.messages()).toHaveLength(2);
     expect(el.querySelector('[data-testid="reply-error"]')).toBeNull();
-    expect(el.querySelector('[data-testid="thinking"]')).toBeTruthy();
+    expect(el.querySelector('[data-testid="agent-status"][data-phase="thinking"]')).toBeTruthy();
   });
 
   it('offers Retry only on the latest failed reply', async () => {
@@ -176,8 +176,9 @@ describe('ChatThread', () => {
     assistant.toolStart('t1', 'Reading example.com');
     await flush();
     await fixture.whenStable();
-    const activity = el.querySelector('[data-testid="assistant-turn"] [data-testid="activity"]')!;
-    expect(activity.textContent?.trim()).toBe('Reading example.com…');
+    const activity = el.querySelector('[data-testid="assistant-turn"] [data-testid="agent-status"]')!;
+    expect(activity.textContent?.trim()).toBe('Calling a tool · Reading example.com…');
+    expect(activity.getAttribute('data-phase')).toBe('calling-tool');
     expect(activity.getAttribute('role')).toBe('status');
     expect(activity.getAttribute('aria-live')).toBe('polite');
 
@@ -186,7 +187,7 @@ describe('ChatThread', () => {
     assistant.end();
     await flush();
     await fixture.whenStable();
-    expect(el.querySelector('[data-testid="activity"]')).toBeNull();
+    expect(el.querySelector('[data-testid="agent-status"]')).toBeNull();
   });
 
   it('a non-retryable failure shows its message without Retry', async () => {
@@ -198,5 +199,85 @@ describe('ChatThread', () => {
     const error = el.querySelector('[data-testid="reply-error"]')!;
     expect(error.textContent).toContain("The assistant couldn't handle this request.");
     expect(error.textContent).not.toContain('Retry');
+  });
+
+  describe('execution status', () => {
+    const status = (el: HTMLElement) => el.querySelector('[data-testid="agent-status"]');
+
+    it('follows the phases: Retrieving, Calling a tool with its label, Writing, then is gone', async () => {
+      assistant = new ManualChatApi();
+      const { fixture, el } = await setup('q');
+      const seen: (string | null | undefined)[] = [];
+      const step = async (fn: () => void) => {
+        fn();
+        await flush();
+        await fixture.whenStable();
+        seen.push(status(el)?.textContent?.trim());
+      };
+      await step(() => assistant.emit({ type: 'status', status: 'retrieving' }));
+      await step(() => assistant.emit({ type: 'tool-start', toolCallId: 't1', name: 'search_profile', label: 'Searching the profile' }));
+      await step(() => assistant.emit({ type: 'tool-end', toolCallId: 't1', status: 'ok' }));
+      await step(() => assistant.push('Answer'));
+      expect(seen).toEqual(['Retrieving…', 'Calling a tool · Searching the profile…', 'Retrieving…', 'Writing…']);
+      expect(status(el)?.getAttribute('aria-live')).toBe('polite');
+
+      assistant.end();
+      await flush();
+      await fixture.whenStable();
+      expect(status(el)).toBeNull();
+    });
+
+    it('falls back to Thinking, then Writing, for a v1 backend', async () => {
+      assistant = new ManualChatApi();
+      const { fixture, el } = await setup('q');
+      expect(status(el)?.textContent?.trim()).toBe('Thinking…');
+      assistant.push('Hi');
+      await flush();
+      await fixture.whenStable();
+      expect(status(el)?.textContent?.trim()).toBe('Writing…');
+    });
+  });
+
+  it('shows the agent details of a finished reply: steps, blocks, Details and an inline chip', async () => {
+    assistant = new ManualChatApi();
+    const { fixture, el, store } = await setup('q');
+    const sourceId = store.sources()[0].id;
+    assistant.emit(
+      { type: 'tool-start', toolCallId: 't1', name: 'search_profile', input: { query: 'skills' } },
+      { type: 'tool-end', toolCallId: 't1', status: 'ok', output: { matches: 1 } },
+      { type: 'retrieval', references: [{ sourceId, snippet: 'Angular expert' }] },
+    );
+    assistant.push('Jane knows Angular [1]. See `arr[1]`.');
+    assistant.emit(
+      { type: 'citation', citation: { sourceId, title: 'Jane', marker: 1 } },
+      { type: 'structured', block: { kind: 'key-value', title: 'Facts', items: [{ label: 'Location', value: 'Berlin' }] } },
+      { type: 'diagnostics', traceId: 'tr_9' },
+    );
+    assistant.end();
+    await flush();
+    await fixture.whenStable();
+    await new Promise((r) => setTimeout(r, 0));
+
+    const turn = el.querySelector('[data-testid="assistant-turn"]')!;
+    expect(turn.querySelector('[data-testid="agent-steps"]')?.textContent).toContain('search_profile');
+    expect(turn.querySelector('[data-testid="structured-block"] dl')?.textContent).toContain('Berlin');
+    expect(turn.querySelector('[data-testid="reply-diagnostics"]')).toBeTruthy();
+    const chip = turn.querySelector('[data-testid="citation-chip"]')!;
+    expect(chip.getAttribute('aria-label')).toBe('Source 1: example.com');
+    expect(turn.querySelector('.pl-markdown code')?.textContent).toBe('arr[1]');
+  });
+
+  it('copies the reply text followed by its structured blocks', async () => {
+    assistant = new ManualChatApi();
+    const { fixture, el } = await setup('q');
+    assistant.push('Roles:');
+    assistant.emit({ type: 'structured', block: { kind: 'table', columns: ['Company', 'Role'], rows: [['Acme', 'Lead']] } });
+    assistant.end();
+    await flush();
+    await fixture.whenStable();
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    el.querySelector<HTMLButtonElement>('[data-testid="assistant-turn"] button[aria-label="Copy"]')!.click();
+    await flush();
+    expect(write).toHaveBeenCalledWith('Roles:\n\n| Company | Role |\n| --- | --- |\n| Acme | Lead |');
   });
 });

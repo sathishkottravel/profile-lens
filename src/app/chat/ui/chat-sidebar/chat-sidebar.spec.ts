@@ -1,6 +1,10 @@
 import { TestBed } from '@angular/core/testing';
 import { HlmSidebarService } from '@spartan-ng/helm/sidebar';
+import { BROWSER_STORAGE } from '../../infrastructure/browser-storage';
+import { ChatApiService } from '../../infrastructure/chat-api/chat-api.service';
 import { ChatStore } from '../../state/chat-store';
+import { flush, ManualChatApi } from '../../testing/manual-chat-api';
+import { MemoryStorage } from '../../testing/memory-storage';
 import { ChatSidebar } from './chat-sidebar';
 
 describe('ChatSidebar', () => {
@@ -68,5 +72,86 @@ describe('ChatSidebar', () => {
     await fixture.whenStable();
     expect(el.textContent).not.toContain('No conversations yet');
     expect(el.querySelectorAll('pk-conversation-item')).toHaveLength(1);
+  });
+
+  describe('Clear history', () => {
+    let storage: MemoryStorage;
+    let api: ManualChatApi;
+
+    beforeEach(() => {
+      storage = new MemoryStorage();
+      api = new ManualChatApi();
+      TestBed.configureTestingModule({
+        providers: [
+          { provide: BROWSER_STORAGE, useValue: storage },
+          { provide: ChatApiService, useValue: api },
+        ],
+      });
+    });
+
+    const action = (el: HTMLElement) => el.querySelector<HTMLButtonElement>('[data-testid="clear-history"]');
+    const dialog = () => document.querySelector<HTMLElement>('[data-testid="clear-history-dialog"]');
+
+    async function open(fixture: { whenStable(): Promise<unknown> }, el: HTMLElement) {
+      action(el)!.click();
+      await fixture.whenStable();
+      await flush();
+    }
+
+    afterEach(() => document.querySelectorAll('.cdk-overlay-container').forEach((c) => (c.innerHTML = '')));
+
+    it('asks for confirmation with the count, then deletes everything for good', async () => {
+      const { fixture, el, store } = await setup();
+      const count = store.conversations().length;
+      await open(fixture, el);
+      expect(dialog()?.textContent).toContain(`all ${count} conversations`);
+      expect(dialog()?.textContent).toContain("can't be undone");
+
+      dialog()!.querySelector<HTMLButtonElement>('[data-testid="clear-history-confirm"]')!.click();
+      await fixture.whenStable();
+      await flush();
+      expect(store.conversations()).toEqual([]);
+      expect(el.textContent).toContain('No conversations yet.');
+      expect(action(el)).toBeNull();
+
+      // A reload finds the empty history and does not bring the samples back.
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({ providers: [{ provide: BROWSER_STORAGE, useValue: storage }] });
+      expect(TestBed.inject(ChatStore).conversations()).toEqual([]);
+    });
+
+    it('cancelling keeps everything and returns focus to the action', async () => {
+      const { fixture, el, store } = await setup();
+      const count = store.conversations().length;
+      action(el)!.focus();
+      await open(fixture, el);
+      dialog()!.querySelector<HTMLButtonElement>('[data-testid="clear-history-cancel"]')!.click();
+      await fixture.whenStable();
+      await new Promise((r) => setTimeout(r, 200));
+      expect(store.conversations()).toHaveLength(count);
+      expect(document.activeElement).toBe(action(el));
+    });
+
+    it('is not offered when the history is empty', async () => {
+      const { fixture, el, store } = await setup();
+      store.clearAll();
+      await fixture.whenStable();
+      expect(action(el)).toBeNull();
+    });
+
+    it('aborts a reply that is streaming', async () => {
+      const { fixture, el, store } = await setup();
+      store.send('hi');
+      await flush();
+      api.push('Partial');
+      await flush();
+      await fixture.whenStable();
+      await open(fixture, el);
+      dialog()!.querySelector<HTMLButtonElement>('[data-testid="clear-history-confirm"]')!.click();
+      await fixture.whenStable();
+      expect(api.signals.at(-1)?.aborted).toBe(true);
+      expect(store.isGenerating()).toBe(false);
+      expect(store.conversations()).toEqual([]);
+    });
   });
 });
