@@ -65,7 +65,7 @@
 
 ## 5. Integration check
 
-- [ ] 5.1 End-to-end against the deployed agent-api:
+- [x] 5.1 End-to-end against the deployed agent-api:
   1. Add a dedicated site key to agent-api, and serve the built app locally with a `config.json` that holds the Cloud Run URL and that key. Do not commit it.
   2. Check that ingest, chat and model list succeed, using a model whose provider has credit. The browser network tab must show `X-API-Key` on each request and no `Authorization` header.
   3. Change the key to a wrong value and check that a chat fails with the non-retryable message.
