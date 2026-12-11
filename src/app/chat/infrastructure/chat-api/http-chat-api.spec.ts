@@ -1,7 +1,8 @@
 import { Message, ProfileSource, SourceIngestion } from '../../models/chat.models';
 import { ReplyEvent, ReplyRequest } from './chat-api.service';
 import { ChatApiError } from './errors';
-import { HttpChatApi } from './http-chat-api';
+import { HttpChatApi, IDLE_TIMEOUT_MS } from './http-chat-api';
+import { REPLY_ERROR_MESSAGES } from '../../state/chat-store';
 
 const BASE = 'https://api.example.com/v1';
 
@@ -376,6 +377,63 @@ describe('HttpChatApi', () => {
     ])('returns null for %s', async (_name, make) => {
       const fetchFn = fetchReturning(make());
       expect(await new HttpChatApi(BASE, fetchFn).listModels(new AbortController().signal)).toBeNull();
+    });
+  });
+
+  describe('access key', () => {
+    const KEY = 'site-key-1';
+    const modelList = () => Response.json({ default: 'm', models: [{ id: 'm', default: true }] });
+    const status = () => Response.json({ sourceId: 'src_9', status: 'ready' });
+
+    /** Makes all four kinds of request and returns what each sent. */
+    async function everyRequest(apiKey?: string | null) {
+      const fetchFn = fetchReturning(status(), status(), new Response(sse({ type: 'done' })), modelList());
+      const api = new HttpChatApi(BASE, fetchFn, IDLE_TIMEOUT_MS, apiKey);
+      const signal = new AbortController().signal;
+      await api.ingest('https://linkedin.com/in/jane', signal);
+      await api.ingestionStatus('src_9', signal);
+      await collect(api.streamReply(request(), signal));
+      expect(await api.listModels(signal)).not.toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(4);
+      return fetchFn.mock.calls.map(([url, init]) => ({
+        url: String(url),
+        body: String(init?.body ?? ''),
+        headers: init?.headers as Record<string, string>,
+      }));
+    }
+
+    it('sends X-API-Key on ingest, ingestion status, chat and model list', async () => {
+      for (const { headers } of await everyRequest(KEY)) expect(headers['X-API-Key']).toBe(KEY);
+    });
+
+    it.each([undefined, null])('sends no X-API-Key without a key (%j)', async (apiKey) => {
+      for (const { headers } of await everyRequest(apiKey)) {
+        expect(Object.keys(headers).map((h) => h.toLowerCase())).not.toContain('x-api-key');
+      }
+    });
+
+    it('sends the key only in its header: never in Authorization, a URL or a body', async () => {
+      for (const { url, body, headers } of await everyRequest(KEY)) {
+        expect(Object.keys(headers).map((h) => h.toLowerCase())).not.toContain('authorization');
+        expect(url).not.toContain(KEY);
+        expect(body).not.toContain(KEY);
+        const others = Object.entries(headers).filter(([name]) => name !== 'X-API-Key');
+        expect(others.map(([, value]) => value).join(' ')).not.toContain(KEY);
+      }
+    });
+
+    it('keeps the backend id as the URL', () => {
+      expect(new HttpChatApi(BASE, vi.fn(), IDLE_TIMEOUT_MS, KEY).backendId).toBe(BASE);
+    });
+
+    it('treats a rejected key (401) as non-retryable invalid_request, without showing the key', async () => {
+      const fetchFn = fetchReturning(new Response('invalid API key', { status: 401 }));
+      const api = new HttpChatApi(BASE, fetchFn, IDLE_TIMEOUT_MS, KEY);
+      const error = await failure(collect(api.streamReply(request(), new AbortController().signal)));
+      expect(error).toMatchObject({ code: 'invalid_request', retryable: false });
+      expect(error.message).not.toContain(KEY);
+      expect(error.detail ?? '').not.toContain(KEY);
+      expect(REPLY_ERROR_MESSAGES[error.code]).not.toContain(KEY);
     });
   });
 });

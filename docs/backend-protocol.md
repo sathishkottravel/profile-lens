@@ -9,7 +9,7 @@ The frontend side lives in `src/app/chat/infrastructure/chat-api/`. `protocol.ts
 The frontend reads `config.json`, which sits next to `index.html`, at startup:
 
 ```json
-{ "apiBaseUrl": "https://api.example.com/v1" }
+{ "apiBaseUrl": "https://api.example.com/v1", "apiKey": "site-key-1" }
 ```
 
 - `apiBaseUrl` can be an absolute `http(s)` URL or a root-relative path such as `/api`. A root-relative path works behind a reverse proxy or with an `ng serve` proxy config.
@@ -20,7 +20,9 @@ The frontend reads `config.json`, which sits next to `index.html`, at startup:
   - `simulate-table`: the reply adds a table, a key-value list and a JSON block.
 
   One more trigger goes in the profile URL rather than the question: a URL containing `simulate-ingest-error` (lower case) fails to be read the first time, and reading it again succeeds.
-- The frontend reads `apiBaseUrl` and ignores every other field. **Never put secrets in `config.json`**, because it is a public file.
+- The frontend reads `apiBaseUrl` and the optional `apiKey`, and ignores every other field.
+- `apiKey` is a **backend access key**. When it is a non-empty string, the frontend sends it unchanged in an `X-API-Key` header on every request to the backend. When it is missing, empty or not a string, no `X-API-Key` header is sent. The key never goes in a URL, a request body or any other header.
+- **The access key is public**, because `config.json` is a public file: anyone who loads the app can read it. Treat it as a way to limit casual use, not as a secret. Use a dedicated key your backend can revoke on its own, and keep rate limits and spending caps in place. **Never put any other secret in `config.json`.**
 - **LLM credentials stay on the backend.** Keep provider keys in server environment variables or a secret manager. The frontend never sends an `Authorization` header or any provider key.
 
 ## Endpoints
@@ -226,7 +228,7 @@ data: {"type":"done","finishReason":"stop"}
 ## Deployment notes
 
 - **CORS:** the app sends `POST` with `Content-Type: application/json`, which triggers a preflight request.
-  - Allow the app's origin, the `POST` and `GET` methods, and the `Content-Type` and `Accept` headers.
+  - Allow the app's origin, the `POST` and `GET` methods, and the `Content-Type`, `Accept` and `X-API-Key` headers. `X-API-Key` is only sent when the app is configured with an access key, but allowing it does no harm.
   - Credentials are not needed.
   - Restrict the allowed origin to the app's origin.
 - **Proxies:** turn off response buffering for `/chat`. Send `Cache-Control: no-cache` and `X-Accel-Buffering: no` (nginx), and on Cloud Run use HTTP/1.1 streaming. Otherwise text arrives all at once at the end.
@@ -251,7 +253,7 @@ from fastapi.responses import StreamingResponse
 
 app = FastAPI()
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:4200"],
-                   allow_methods=["GET", "POST"], allow_headers=["Content-Type", "Accept"])
+                   allow_methods=["GET", "POST"], allow_headers=["Content-Type", "Accept", "X-API-Key"])
 sources: dict[str, dict] = {}
 
 @app.post("/sources", status_code=202)

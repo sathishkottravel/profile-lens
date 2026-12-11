@@ -51,7 +51,7 @@ The app is published at **https://sathishkottravel.github.io/profile-lens/**.
 **The Build job:**
 1. `corepack enable npm`, `npm ci`, then `npx ng test --watch=false`. A failing test stops the run, so nothing is published and the site keeps its previous version.
 2. `npx ng build --base-href /profile-lens/`, so every asset and `config.json` load from the repository sub-path.
-3. It writes `dist/profile-lens/browser/config.json` from the `PROFILE_LENS_API_BASE_URL` repository variable. If the variable is unset or empty, it writes `""`, which means mock mode. The committed `public/config.json` is not changed.
+3. It writes `dist/profile-lens/browser/config.json` from the `PROFILE_LENS_API_BASE_URL` repository variable. If the variable is unset or empty, it writes `""`, which means mock mode. If the `PROFILE_LENS_API_KEY` repository secret is set, it also writes that value as `apiKey`; otherwise the file has no key. The step log prints the file with the key shown as `"***"`. The committed `public/config.json` is not changed.
 4. It copies `index.html` to `404.html`, so an unknown path under the site gets the app shell instead of GitHub's 404 page. The app has no catch-all route, so that page stays empty; open the site root instead.
 5. It uploads `dist/profile-lens/browser` as the Pages artifact.
 
@@ -64,12 +64,22 @@ The app is published at **https://sathishkottravel.github.io/profile-lens/**.
    - It is a *variable*, not a secret, because the value ends up in the public `config.json`.
    - Never put a key or token in it.
    - The backend must allow the site's origin in CORS. See [Backend integration](backend-integration.md#deployed-site).
+3. *Optional, for a backend that requires a key:* under **Settings > Secrets and variables > Actions > Secrets**, add `PROFILE_LENS_API_KEY` with the backend access key. The app sends it as the `X-API-Key` header.
+   - **The key is public once deployed.** Anyone can read it from the site's `config.json`. It only limits casual use of the backend. Never use a provider key (OpenAI, Gemini and so on) here.
+   - Use a **dedicated key** for the site, which the backend can revoke on its own. For agent-api, add it to `AGENT_API_KEYS` in `deploy/gcp-setup.env`, next to any other keys, then re-run `gcp-setup.sh` and `cloudrun.sh`. That updates the `agent-api-keys` secret the service reads as `API_KEYS`.
+   - It is a *secret* even though the result is public, so it stays out of the repository and is masked in the Actions logs.
+   - The backend's CORS must allow the `X-API-Key` header. agent-api already does.
 
 ### Re-deploying and rolling back
 
 - **Re-deploy the current `main`:** run the workflow by hand.
 - **Switch the site to mock mode:** delete the variable (or set it to empty) and re-run the workflow.
 - **Change the backend:** update the variable and re-run the workflow. No code change or commit is needed.
+- **Rotate the access key**, in this order, so the site never holds a key the backend rejects:
+  1. Add the new key on the backend, next to the old one (for agent-api, in `AGENT_API_KEYS`), and redeploy the backend.
+  2. Update the `PROFILE_LENS_API_KEY` secret and re-run this workflow.
+  3. Remove the old key from the backend and redeploy it.
+- **Revoke the access key:** remove it from the backend. Then delete or update the `PROFILE_LENS_API_KEY` secret and re-run the workflow. Until then, chats fail with "The assistant couldn't handle this request."
 - **Roll back the code:** revert the commit on `main`. The resulting push deploys the previous version.
 - **Take the site down:** Settings > Pages > Unpublish site.
 

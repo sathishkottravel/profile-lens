@@ -8,7 +8,7 @@ import { IngestionStatus } from './protocol';
 
 describe('ChatApiService factory', () => {
   it('uses the mock when no backend URL is configured', () => {
-    TestBed.configureTestingModule({ providers: [{ provide: APP_CONFIG, useValue: { apiBaseUrl: null } }] });
+    TestBed.configureTestingModule({ providers: [{ provide: APP_CONFIG, useValue: { apiBaseUrl: null, apiKey: null } }] });
     const api = TestBed.inject(ChatApiService);
     expect(api).toBeInstanceOf(MockChatApi);
     expect(api.mode).toBe('mock');
@@ -19,7 +19,7 @@ describe('ChatApiService factory', () => {
     const fetchFn = vi.fn<typeof fetch>();
     TestBed.configureTestingModule({
       providers: [
-        { provide: APP_CONFIG, useValue: { apiBaseUrl: 'https://api.example.com' } },
+        { provide: APP_CONFIG, useValue: { apiBaseUrl: 'https://api.example.com', apiKey: null } },
         { provide: FETCH, useValue: fetchFn },
       ],
     });
@@ -27,6 +27,34 @@ describe('ChatApiService factory', () => {
     expect(api).toBeInstanceOf(HttpChatApi);
     expect(api.mode).toBe('backend');
     expect(api.backendId).toBe('https://api.example.com');
+  });
+
+  it('sends the configured access key to the backend', async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ sourceId: 's', status: 'ready' }));
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: APP_CONFIG, useValue: { apiBaseUrl: 'https://api.example.com', apiKey: 'site-key-1' } },
+        { provide: FETCH, useValue: fetchFn },
+      ],
+    });
+    const api = TestBed.inject(ChatApiService);
+    expect(api.backendId).toBe('https://api.example.com');
+    await api.ingestionStatus('s', new AbortController().signal);
+    expect((fetchFn.mock.calls[0][1]?.headers as Record<string, string>)['X-API-Key']).toBe('site-key-1');
+  });
+
+  it('uses the mock, and makes no request, when a key is configured without a URL', async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: APP_CONFIG, useValue: { apiBaseUrl: null, apiKey: 'site-key-1' } },
+        { provide: FETCH, useValue: fetchFn },
+      ],
+    });
+    const api = TestBed.inject(ChatApiService);
+    expect(api).toBeInstanceOf(MockChatApi);
+    await api.listModels(new AbortController().signal);
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 });
 
