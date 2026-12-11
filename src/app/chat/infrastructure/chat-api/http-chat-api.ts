@@ -25,9 +25,13 @@ export const IDLE_TIMEOUT_MS = 60_000;
 /** Backend error bodies are kept for logs only, and only this much of them. */
 const MAX_DETAIL = 500;
 
+/** The header that carries the backend access key. */
+export const API_KEY_HEADER = 'X-API-Key';
+
 /**
  * Backend mode: protocol v1 over `fetch`. JSON requests, replies streamed as Server-Sent Events.
- * Sends no credentials of its own: provider keys stay on the backend.
+ * Provider keys stay on the backend. The only credential sent is the optional backend access key,
+ * on every request in `X-API-Key`; it is public, and never goes in a URL, a body or `Authorization`.
  */
 export class HttpChatApi implements ChatApiService {
   readonly mode = 'backend' as const;
@@ -37,7 +41,9 @@ export class HttpChatApi implements ChatApiService {
     private readonly baseUrl: string,
     private readonly fetchFn: typeof fetch,
     private readonly idleTimeoutMs = IDLE_TIMEOUT_MS,
+    private readonly apiKey: string | null = null,
   ) {
+    // Source ids belong to the backend, not the key, so rotating the key keeps saved sources.
     this.backendId = baseUrl;
   }
 
@@ -143,6 +149,8 @@ export class HttpChatApi implements ChatApiService {
   private async send(path: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
     const headers: Record<string, string> = { Accept: 'application/json', ...(init.headers as Record<string, string>) };
     if (init.body !== undefined) headers['Content-Type'] = 'application/json';
+    // Set last, so a caller's headers can't drop it.
+    if (this.apiKey) headers[API_KEY_HEADER] = this.apiKey;
     let response: Response;
     try {
       response = await this.fetchFn(`${this.baseUrl}${path}`, { ...init, headers, signal });

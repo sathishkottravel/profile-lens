@@ -3,7 +3,7 @@ import { APP_CONFIG } from '../../../core/app-config';
 import { Message, ProfileSource } from '../../models/chat.models';
 import { abortableDelay } from './abort';
 import { ChatApiError } from './errors';
-import { FETCH, HttpChatApi } from './http-chat-api';
+import { FETCH, HttpChatApi, IDLE_TIMEOUT_MS } from './http-chat-api';
 import { MockChatApi } from './mock-chat-api';
 import { ApprovalDecision, ChatStreamEvent, IngestionStatus, ModelList } from './protocol';
 
@@ -32,13 +32,13 @@ export type ReplyEvent = Exclude<ChatStreamEvent, { type: 'error' }>;
 /**
  * The chat's only way to reach an assistant, independent of the backend framework behind it.
  * Every call takes an `AbortSignal`; failures are thrown as `ChatApiError`. Mock mode when no
- * backend URL is configured.
+ * backend URL is configured; the access key, if any, is only sent in backend mode.
  */
 @Injectable({
   providedIn: 'root',
   useFactory: (): ChatApiService => {
-    const { apiBaseUrl } = inject(APP_CONFIG);
-    return apiBaseUrl ? new HttpChatApi(apiBaseUrl, inject(FETCH)) : new MockChatApi();
+    const { apiBaseUrl, apiKey } = inject(APP_CONFIG);
+    return apiBaseUrl ? new HttpChatApi(apiBaseUrl, inject(FETCH), IDLE_TIMEOUT_MS, apiKey) : new MockChatApi();
   },
 })
 export abstract class ChatApiService {

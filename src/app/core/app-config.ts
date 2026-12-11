@@ -2,14 +2,20 @@ import { EnvironmentProviders, inject, InjectionToken, provideAppInitializer } f
 
 /**
  * Runtime settings, read from `config.json` next to `index.html` so one build can target any
- * backend. Holds no secrets: LLM credentials live on the backend only.
+ * backend. Holds no secrets apart from the backend access key, which is public: LLM credentials
+ * live on the backend only.
  */
 export interface AppConfig {
   /** Backend base URL (absolute http(s) or a root-relative path). `null` means mock mode. */
   apiBaseUrl: string | null;
+  /**
+   * Backend access key, sent as `X-API-Key`. Public: anyone who loads the app can read it, so it
+   * only limits casual use and is never a provider key. `null` means no header is sent.
+   */
+  apiKey: string | null;
 }
 
-export const MOCK_CONFIG: AppConfig = Object.freeze({ apiBaseUrl: null });
+export const MOCK_CONFIG: AppConfig = Object.freeze({ apiBaseUrl: null, apiKey: null });
 
 /** The loaded configuration. Mock mode until `provideAppConfig()` has loaded the file. */
 export const APP_CONFIG = new InjectionToken<AppConfig>('APP_CONFIG', {
@@ -37,8 +43,17 @@ export function normalizeApiBaseUrl(value: unknown): string | null {
 }
 
 /**
+ * A non-empty string, kept exactly as given (keys are opaque). Anything else, including an
+ * all-whitespace string, is `null`.
+ */
+export function normalizeApiKey(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value : null;
+}
+
+/**
  * Fetches and validates the runtime configuration. Never throws: a missing or broken file means
- * mock mode. Only known fields are kept, so anything else in the file (a key, say) is dropped.
+ * mock mode. Only known fields are kept, so anything else in the file (a provider key or token,
+ * say) is dropped. A bad `apiKey` is ignored silently, so its value is never echoed.
  */
 export async function loadAppConfig(
   fetchFn: typeof fetch = (...args) => fetch(...args),
@@ -52,12 +67,13 @@ export async function loadAppConfig(
   } catch {
     return { ...MOCK_CONFIG };
   }
-  const value = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>)['apiBaseUrl'] : undefined;
+  const fields = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
+  const value = fields['apiBaseUrl'];
   const apiBaseUrl = normalizeApiBaseUrl(value);
   if (apiBaseUrl === null && typeof value === 'string' && value.trim() !== '') {
     console.warn(`config.json: ignoring invalid apiBaseUrl ${JSON.stringify(value)}; using mock mode.`);
   }
-  return { apiBaseUrl };
+  return { apiBaseUrl, apiKey: normalizeApiKey(fields['apiKey']) };
 }
 
 /** Loads `config.json` before the app starts and makes it available as `APP_CONFIG`. */
